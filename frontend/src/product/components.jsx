@@ -1,0 +1,144 @@
+import { Check, CircleAlert, ClipboardList, Copy, LoaderCircle } from 'lucide-react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import ProviderLink from '../ProviderLink.jsx';
+
+export function ProductBrand() {
+  return (
+    <ProviderLink className="product-brand" to="/" aria-label="Forms4Web home">
+      <span className="product-brand-mark"><ClipboardList size={19} strokeWidth={2.5} aria-hidden="true" /></span>
+      Forms<span>4</span>Web
+    </ProviderLink>
+  );
+}
+
+export function ProductNotice({ error, children }) {
+  if (!error && !children) return null;
+  return (
+    <p className={`product-notice${error ? ' product-notice-error' : ''}`} role={error ? 'alert' : 'status'}>
+      {error ? <CircleAlert size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />}
+      <span>{error ? error.message : children}</span>
+    </p>
+  );
+}
+
+export function ProductLoading({ label = 'Loading…' }) {
+  return <p className="product-loading" role="status"><LoaderCircle size={19} aria-hidden="true" /> {label}</p>;
+}
+
+export function ProductButton({ children, styleType = 'primary', className = '', ...props }) {
+  return <button type="button" className={`product-button product-button-${styleType} ${className}`} {...props}>{children}</button>;
+}
+
+export function ProductLink({ children, styleType = 'primary', className = '', ...props }) {
+  return <ProviderLink className={`product-button product-button-${styleType} ${className}`} {...props}>{children}</ProviderLink>;
+}
+
+export function ProductEmpty({ icon: Icon, heading, children, action }) {
+  return (
+    <div className="product-empty">
+      <span className="product-empty-icon"><Icon size={29} aria-hidden="true" /></span>
+      <h2>{heading}</h2>
+      {children && <p>{children}</p>}
+      {action}
+    </div>
+  );
+}
+
+export function ProductCopy({ value, label }) {
+  const [state, setState] = useState('initial');
+  const timer = useRef(0);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  async function copy() {
+    clearTimeout(timer.current);
+    try {
+      await navigator.clipboard.writeText(value);
+      setState('copied');
+    } catch {
+      setState('failed');
+    }
+    timer.current = window.setTimeout(() => setState('initial'), 3000);
+  }
+
+  return (
+    <ProductButton styleType="secondary" onClick={copy}>
+      {state === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+      <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Select and copy the text' : label}</span>
+    </ProductButton>
+  );
+}
+
+export function ProductConfirm({ title, description, confirmText, onConfirm, error, busy }) {
+  const [open, setOpen] = useState(false);
+  const dialog = useRef(null);
+  const labelId = useId();
+  const descriptionId = useId();
+  useEffect(() => {
+    if (open) dialog.current?.showModal();
+  }, [open]);
+
+  return (
+    <>
+      <ProductButton styleType="danger" onClick={() => setOpen(true)}>{confirmText}</ProductButton>
+      <dialog ref={dialog} className="product-dialog" aria-labelledby={labelId} aria-describedby={descriptionId} onClose={() => setOpen(false)}>
+        {open && (
+          <>
+            <h2 id={labelId}>{title}</h2>
+            <p id={descriptionId}>{description}</p>
+            <ProductNotice error={error} />
+            <div className="product-actions">
+              <ProductButton styleType="secondary" disabled={busy} onClick={() => dialog.current?.close()} autoFocus>Cancel</ProductButton>
+              <ProductButton
+                styleType="danger"
+                disabled={busy}
+                onClick={async () => { if (await onConfirm()) dialog.current?.close(); }}
+              >{confirmText}</ProductButton>
+            </div>
+          </>
+        )}
+      </dialog>
+    </>
+  );
+}
+
+export function ProductSectionHeader({ title, children, action }) {
+  return (
+    <header className="product-section-header">
+      <div><h1>{title}</h1>{children && <p>{children}</p>}</div>
+      {action}
+    </header>
+  );
+}
+
+const dateFormat = { dateStyle: 'medium', timeStyle: 'short' };
+const dateFormatter = new Intl.DateTimeFormat(undefined, dateFormat);
+const ProductTimezoneContext = createContext('');
+
+function formatProductDate(value, formatter) {
+  const date = new Date(value);
+  return value && !Number.isNaN(date.getTime()) ? formatter.format(date) : '—';
+}
+
+export function ProductDateProvider({ timezone, children }) {
+  return <ProductTimezoneContext.Provider value={timezone ?? ''}>{children}</ProductTimezoneContext.Provider>;
+}
+
+export function useProductDate(options = dateFormat) {
+  const timezone = useContext(ProductTimezoneContext);
+  return useMemo(() => {
+    let formatter;
+    if (timezone) {
+      try {
+        formatter = new Intl.DateTimeFormat(undefined, { ...options, timeZone: timezone });
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+      }
+    }
+    formatter ??= options === dateFormat ? dateFormatter : new Intl.DateTimeFormat(undefined, options);
+    return value => formatProductDate(value, formatter);
+  }, [timezone, options]);
+}
+
+export function productDate(value) {
+  return formatProductDate(value, dateFormatter);
+}

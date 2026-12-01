@@ -1,0 +1,13 @@
+.git
+**/node_modules
+**/dist
+**/.prerender
+**/data
+**/.env
+**/.env.*
+**/.DS_Store
+**/test-results
+**/playwright-report
+docs/build
+docs/.docusaurus
+infra/

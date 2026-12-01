@@ -1,0 +1,35 @@
+{
+  "name": "forms4web-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "status": "node --env-file-if-exists=.env.status src/public-status.js",
+    "status:announce": "node --env-file-if-exists=.env.status src/status-announcements.js",
+    "test": "node --test",
+    "verify:build": "node scripts/verify-build.js",
+    "ops:status": "node --env-file-if-exists=.env src/ops-status.js",
+    "db:migrate-sqlite": "node --env-file-if-exists=.env src/migrate-sqlite.js",
+    "billing:starter-checkout": "node --env-file-if-exists=.env src/starter-checkout.js",
+    "feedback:board": "node --env-file-if-exists=.env src/feedback-moderation.js",
+    "abuse:review": "node --env-file-if-exists=.env src/abuse-review.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "3.1182.0",
+    "express": "^5.3.0",
+    "ipaddr.js": "^2.5.0",
+    "jose": "^6.2.19",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.2",
+    "pdf-lib": "1.17.1",
+    "pg": "^8.23.1",
+    "sanitize-html": "^2.18.2",
+    "stripe": "^23.2.0",
+    "zod": "^4.6.7"
+  }
+}

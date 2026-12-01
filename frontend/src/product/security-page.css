@@ -1,0 +1,59 @@
+.security-section-heading {
+  display: flex;
+  align-items: start;
+  gap: .75rem;
+}
+
+.security-form,
+.security-section > .product-notice {
+  max-width: 34rem;
+}
+
+.security-verification {
+  display: grid;
+  gap: .65rem;
+  padding: .75rem;
+  border: 1px solid var(--product-border);
+  border-radius: .7rem;
+  background: color-mix(in srgb, var(--product-lavender) 25%, var(--product-surface));
+}
+
+.security-verification > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem .8rem;
+}
+
+.security-verification > div:first-child > p {
+  flex: 1 1 13rem;
+}
+
+.security-section .security-password-date {
+  margin-top: .35rem;
+  font-size: .82rem;
+}
+
+.security-danger {
+  border-color: #e3bcc5;
+}
+
+.security-danger .product-icon-tile {
+  background: #f3dfe5;
+  color: #872c45;
+}
+
+.security-danger > .product-inline-note {
+  margin-block: 1rem 0;
+}
+
+@media (max-width: 440px) {
+  .security-section-heading {
+    gap: .55rem;
+  }
+
+  .security-section-heading > .product-icon-tile {
+    width: 2.2rem;
+  }
+}

@@ -1,0 +1,19 @@
+.product-notification-routes {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid var(--product-border);
+  border-radius: .65rem;
+}
+.product-notification-routes legend { padding-inline: .3rem; font-size: .92rem; font-weight: 750; }
+.product-notification-routes label { overflow-wrap: anywhere; }
+.form-template-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .55rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.form-template-options legend { margin-bottom: .5rem; font-weight: 750; }
+.form-template-option { display: flex; flex-direction: column; gap: .45rem; justify-content: space-between; border: 1px solid var(--product-border); border-radius: .65rem; padding: .55rem .65rem; }
+.form-template-option:has(input:checked) { background: var(--product-lavender, #f3eaf8); color: #281d37; border-color: #9675c0; }
+.form-template-option label { display: grid; gap: .55rem; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; cursor: pointer; }
+.form-template-option small { display: block; }
+.form-template-option .form-template-plan { display: inline-block; margin-inline-start: .35rem; color: #65388f; font-weight: 750; }
+.form-template-option > .product-button { align-self: start; }
+.form-preview-controls .product-actions { margin: 0; }

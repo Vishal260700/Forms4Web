@@ -1,0 +1,23 @@
+.feedback-board { max-width: 860px; }
+.feedback-filters { gap: 8px; margin-bottom: 20px; }
+.feedback-board-message { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin: 0 0 16px; padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--muted); }
+.feedback-board-message[role=alert] { align-items: center; justify-content: space-between; }
+.feedback-ideas { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.feedback-idea { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: clamp(14px, 3vw, 24px); border: 1px solid var(--border); border-radius: 15px; background: var(--surface); }
+.feedback-idea-content { min-width: 0; }
+.feedback-idea h2 { margin: 8px 0 6px; color: var(--ink); font-size: clamp(1.2rem, 2.5vw, 1.65rem); overflow-wrap: anywhere; }
+.feedback-idea p { color: var(--muted); overflow-wrap: anywhere; }
+.feedback-idea-status { display: inline-block; padding: 3px 8px; border-radius: 7px; background: #eeebf0; color: var(--ink); font-size: .875rem; font-weight: 700; }
+.feedback-idea-status[data-status=planned] { background: var(--pink); }
+.feedback-idea-status[data-status=in_progress] { background: var(--yellow); }
+.feedback-idea-status[data-status=shipped] { background: var(--mint); }
+.feedback-vote, .feedback-vote-count { display: inline-flex; flex: none; align-items: center; gap: 6px; margin: 0; color: var(--ink); font-weight: 750; }
+.feedback-vote { min-height: 42px; padding: 5px 10px; border: 1px solid var(--ink); border-radius: 9px; background: var(--surface); }
+.feedback-vote[aria-pressed=true] { background: var(--pink); }
+.feedback-vote[aria-disabled=true], .feedback-more[aria-disabled=true] { opacity: .65; cursor: wait; }
+.feedback-more { margin-top: 18px; }
+.site-form .feedback-consent { display: flex; align-items: flex-start; gap: 9px; }
+.site-form .feedback-consent input { flex: none; width: 1.15rem; height: 1.15rem; margin: 2px 0 0; }
+.feedback-private-intro { display: grid; gap: 6px; margin-bottom: 20px; }
+.feedback-private-intro p { margin: 0; color: var(--muted); }
+.feedback-on-site { display: inline-block; margin-top: 20px; }

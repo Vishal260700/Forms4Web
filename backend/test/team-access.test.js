@@ -1,0 +1,276 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { test } from "node:test";
+import { loadConfig } from "../src/config.js";
+import { createApp } from "../src/server.js";
+
+const origin = "http://127.0.0.1:4173";
+const inviteToken = ({ data }) => new URL(data.invitation.url).pathname.split("/").at(-1);
+
+async function setup(t, overrides = {}, providers = {}) {
+  const config = loadConfig({
+    NODE_ENV: "test", APP_ORIGIN: origin, DATA_PATH: ":memory:",
+    DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+    GOOGLE_SHEETS_CLIENT_ID: "test-client-id", GOOGLE_SHEETS_CLIENT_SECRET: "test-client-secret",
+    ...overrides,
+  });
+  const app = createApp(config, {
+    webhookSend: async () => {},
+    googleSheetsFetch: () => assert.fail("This test does not call Google"),
+    ...providers,
+  });
+  const server = app.app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    const closed = once(server, "close");
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    await app.stop();
+  });
+
+  async function call(path, { body, cookie, method, search } = {}) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}${search ?? ""}`, {
+      method: method ?? (body ? "POST" : "GET"),
+      headers: { Origin: origin, ...(cookie && { Cookie: cookie }), ...(body && { "Content-Type": "application/json" }) },
+      body: body && JSON.stringify(body),
+    });
+    const data = await response.json();
+    return { data, status: response.status, headers: response.headers };
+  }
+
+  async function signIn(email) {
+    const request = await call("/auth/request", { body: { email } });
+    const verify = await call("/auth/verify", { body: { email, code: request.data.devCode } });
+    assert.equal(verify.status, 200);
+    return {
+      cookie: verify.headers.get("set-cookie").split(";")[0],
+      user: verify.data.user,
+      workspace: verify.data.workspace.id,
+      workspaces: verify.data.workspaces,
+    };
+  }
+
+  return { call, signIn, db: app.store.db, unpack: app.store.unpack, start: app.start };
+}
+
+test("Cognito mirrors verified identity and accepted workspace membership while setup persists", async t => {
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const accounts = new Map();
+  const groups = new Map();
+  const missing = name => Object.assign(new Error(name), { name });
+  const cognitoClient = {
+    async send(command) {
+      const { UserPoolId, Username, UserAttributes, MessageAction, GroupName, Description } = command.input;
+      assert.equal(UserPoolId, "us-east-1_Test");
+      const account = accounts.get(Username);
+      switch (command.constructor.name) {
+        case "AdminGetUserCommand":
+          if (!account) throw missing("UserNotFoundException");
+          return { Enabled: true, UserAttributes: account.attributes };
+        case "AdminCreateUserCommand":
+          assert.equal(MessageAction, "SUPPRESS");
+          accounts.set(Username, { attributes: UserAttributes, groups: new Set() });
+          return {};
+        case "AdminListGroupsForUserCommand":
+          return { Groups: [...account.groups].map(name => ({ GroupName: name })) };
+        case "AdminAddUserToGroupCommand":
+          assert.ok(groups.has(GroupName));
+          account.groups.add(GroupName);
+          return {};
+        case "AdminRemoveUserFromGroupCommand":
+          account.groups.delete(GroupName);
+          return {};
+        case "GetGroupCommand":
+          if (!groups.has(GroupName)) throw missing("ResourceNotFoundException");
+          return { Group: { GroupName, Description: groups.get(GroupName) } };
+        case "CreateGroupCommand":
+        case "UpdateGroupCommand":
+          groups.set(GroupName, Description);
+          return {};
+        default:
+          assert.fail("Unexpected command " + command.constructor.name);
+      }
+    },
+  };
+  const { call, signIn, db, start } = await setup(t, { COGNITO_USER_POOL_ID: "us-east-1_Test" }, { cognitoClient });
+  const owner = await signIn("setup-owner@example.test");
+  db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?").run(owner.workspace);
+  start();
+
+  async function waitFor(check) {
+    for (let attempt = 0; attempt < 140; attempt++) {
+      if (await check()) return;
+      await delay(40);
+    }
+    assert.fail("The expected directory or mail update did not arrive.");
+  }
+
+  const { cookie } = owner;
+  await waitFor(() => accounts.get(owner.user.id)?.groups.has("workspace-" + owner.workspace));
+  const invite = await call("/workspace/invitations", { cookie, body: { email: "setup-member@example.test", access: "edit" } });
+  const token = inviteToken(invite);
+  await waitFor(async () => (await call("/workspace/members", { cookie })).data.invitations?.[0]?.delivery === "captured");
+  assert.equal(accounts.size, 1);
+  const member = await signIn("setup-member@example.test");
+  const before = await call("/me", { cookie: member.cookie });
+  assert.deepEqual(before.data.onboarding, { revision: 0, step: "welcome" });
+  assert.equal(before.data.workspaces.length, 1);
+  const joined = await call("/workspace/join", { cookie: member.cookie, body: { id: token } });
+  assert.equal(joined.status, 200);
+  assert.equal(joined.data.workspace.id, owner.workspace);
+  await waitFor(() => accounts.get(member.user.id)?.groups.has("workspace-" + owner.workspace));
+  const save = body => call("/me/onboarding", { method: "PATCH", cookie: member.cookie, body });
+  assert.equal((await save({ step: "workspace", revision: 0 })).status, 200);
+  assert.equal((await save({ step: "role", name: "My forms", revision: 0 })).status, 409);
+  assert.equal((await save({ step: "role", name: "My forms", revision: 1 })).status, 200);
+  assert.deepEqual((await call("/me", { cookie: member.cookie })).data.onboarding, {
+    revision: 2, step: "role", name: "My forms",
+  });
+  let revision = 2;
+  for (const step of ["goal", "source", "volume", "team", "plan", "ready"]) {
+    assert.equal((await save({ step, revision })).status, 200);
+    revision++;
+  }
+  const done = await save({ step: "ready", revision, complete: true });
+  assert.equal(done.data.onboarding, null);
+  assert.equal(done.data.workspace.name, "Personal workspace");
+  assert.equal(done.data.workspaces.find(workspace => workspace.id === member.workspace).name, "My forms");
+  await waitFor(() => groups.get("workspace-" + member.workspace) === "My forms");
+  const removed = await call("/workspace/members/" + member.user.id, { method: "DELETE", cookie });
+  assert.equal(removed.status, 200);
+  await waitFor(() => !accounts.get(member.user.id)?.groups.has("workspace-" + owner.workspace));
+});
+
+test("an invitation link opens only the requested workspace for an eligible signed-in address", async t => {
+  const { call, signIn, db, unpack } = await setup(t, { RUNTIME_ROLE: "api" });
+  const owner = await signIn("invite-owner@example.test");
+  const otherOwner = await signIn("other-invite-owner@example.test");
+  const invited = await signIn("intended-invitee@example.test");
+  const outsider = await signIn("unrelated-invitee@example.test");
+  const makePaid = db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?");
+  await makePaid.run(owner.workspace);
+  await makePaid.run(otherOwner.workspace);
+
+  const invite = (from, access) => call("/workspace/invitations", {
+    cookie: from.cookie, body: { email: invited.user.email, access },
+  });
+  const ownerInvite = await invite(owner, "edit");
+  assert.equal(ownerInvite.status, 201);
+  const ownerToken = inviteToken(ownerInvite);
+  const otherInvite = await invite(otherOwner, "view");
+  assert.equal(otherInvite.status, 201);
+  const jobs = await db.prepare("SELECT payload FROM dispatch_jobs WHERE kind = 'invitation-email'").all();
+  const notices = jobs.map(job => unpack(job.payload));
+  assert.ok(notices.some(mail => mail.invitationId === ownerInvite.data.invitation.id));
+
+  const open = (id, user) => call("/workspace/join", { cookie: user?.cookie, body: { id } });
+  assert.equal((await open(ownerToken)).status, 401);
+  assert.equal((await open(ownerToken, outsider)).status, 404);
+  assert.equal((await open(owner.workspace, invited)).status, 404);
+  assert.equal((await call("/me", { cookie: outsider.cookie })).data.workspace.id, outsider.workspace);
+  assert.equal((await call("/workspace/switch", { cookie: invited.cookie, body: { id: owner.workspace } })).status, 404);
+
+  const response = await open(ownerToken, invited);
+  assert.equal(response.status, 200);
+  assert.equal(response.data.workspace.id, owner.workspace);
+  assert.equal(response.data.workspace.role, "member");
+  assert.equal(response.data.workspace.canManageForms, true);
+  assert.equal((await call("/me", { cookie: invited.cookie })).data.workspace.id, owner.workspace);
+  assert.equal((await open(ownerToken, invited)).status, 200);
+  assert.equal((await call("/workspace/members", { cookie: owner.cookie })).data.invitations.length, 0);
+  assert.equal((await call("/workspace/members", { cookie: otherOwner.cookie })).data.invitations.length, 1);
+
+  await db.prepare("UPDATE invitations SET expires_at = ? WHERE id = ?")
+    .run(Date.now() - 1000, otherInvite.data.invitation.id);
+  assert.equal((await open(inviteToken(otherInvite), invited)).status, 404);
+  const resent = await invite(otherOwner, "view");
+  assert.equal(resent.status, 201);
+  assert.equal((await open(inviteToken(otherInvite), invited)).status, 404);
+  const cancel = await call(`/workspace/invitations/${otherInvite.data.invitation.id}`, { method: "DELETE", cookie: otherOwner.cookie });
+  assert.equal(cancel.status, 200);
+  assert.equal((await open(inviteToken(resent), invited)).status, 404);
+  assert.equal((await call("/me", { cookie: invited.cookie })).data.workspace.id, owner.workspace);
+});
+
+test("workspace owners grant paid form editing without granting ownership", async t => {
+  const { call, signIn, db } = await setup(t);
+  const owner = await signIn("owner@example.test");
+  const { workspace, cookie } = owner;
+  const invite = body => call("/workspace/invitations", { body, cookie });
+  const plan = next => db.prepare("UPDATE workspaces SET plan = ? WHERE id = ?").run(next, workspace);
+  const switchWorkspace = (user, id = workspace) => call("/workspace/switch", { cookie: user.cookie, body: { id } });
+  const changeAccess = (member, access, as = owner) =>
+    call("/workspace/members/" + member.id, { method: "PATCH", cookie: as.cookie, body: { access } });
+
+  assert.equal((await invite({ email: "editor@example.test", access: "edit" })).status, 403);
+  plan("pro");
+  const created = await call("/forms", { cookie, body: { name: "Shared form" } });
+  assert.equal(created.status, 201);
+  const form = created.data.form;
+  const path = "/forms/" + form.id;
+  const legacyInvite = await invite({ email: "viewer@example.test" });
+  assert.equal(legacyInvite.data.invitation.access, "view");
+  const editorInvite = await invite({ email: "editor@example.test", access: "edit" });
+  assert.equal(editorInvite.data.invitation.access, "edit");
+  const pending = await call("/workspace/members", { cookie });
+  assert.deepEqual(pending.data.invitations.map(({ email, access }) => [email, access]), [
+    ["editor@example.test", "edit"], ["viewer@example.test", "view"],
+  ]);
+
+  const viewer = await signIn("viewer@example.test");
+  const editor = await signIn("editor@example.test");
+  const viewerSession = await call("/workspace/join", { cookie: viewer.cookie, body: { id: inviteToken(legacyInvite) } });
+  const editorSession = await call("/workspace/join", { cookie: editor.cookie, body: { id: inviteToken(editorInvite) } });
+  assert.equal(viewerSession.data.workspace.canManageForms, false);
+  assert.equal(editorSession.data.workspace.canManageForms, true);
+  assert.equal(editorSession.data.workspace.role, "member");
+  assert.equal((await call(path + "/submissions", { cookie: viewer.cookie })).status, 200);
+  assert.equal((await call(path + "/integrations", { cookie: viewer.cookie })).status, 403);
+  assert.equal((await call(path, { method: "PATCH", cookie: viewer.cookie, body: { name: "No edit" } })).status, 403);
+  assert.equal((await call("/workspace/notification-addresses", { cookie: viewer.cookie })).status, 403);
+
+  const editorCreated = await call("/forms", { cookie: editor.cookie, body: { name: "Editor form" } });
+  assert.equal(editorCreated.status, 201);
+  const updated = await call(path, { method: "PATCH", cookie: editor.cookie, body: {
+    name: "Renamed shared form",
+    recipientEmails: [owner.user.email, editor.user.email],
+  } });
+  assert.deepEqual(updated.data.form.recipientEmails, [owner.user.email, editor.user.email]);
+  assert.equal(updated.data.form.webhookSigningSecret, undefined);
+  const configured = await call(path + "/integrations", { cookie: editor.cookie, body: {
+    name: "Inbox copy", format: "json", url: "https://receiver.example.test/events",
+  } });
+  assert.equal(configured.status, 201);
+  assert.equal(configured.data.signingSecret, undefined);
+  assert.equal(configured.data.destinations[0].hostname, "receiver.example.test");
+  assert.equal((await call(path + "/google-sheets/authorize", { cookie: editor.cookie, body: {} })).status, 200);
+  assert.equal((await call("/workspace/notification-addresses", { cookie: editor.cookie })).status, 200);
+  assert.equal((await call("/workspace/notification-addresses/request", {
+    cookie: editor.cookie, body: { email: "third@example.test" },
+  })).status, 403);
+  assert.equal((await call(path, { method: "DELETE", cookie: editor.cookie })).status, 403);
+  assert.equal((await call(path + "/rotate-key", { method: "POST", cookie: editor.cookie })).status, 403);
+  assert.equal((await call("/workspace/api-keys", { cookie: editor.cookie })).status, 403);
+  assert.equal((await call("/billing/invoices", { cookie: editor.cookie })).status, 403);
+  assert.equal((await changeAccess(viewer.user, "edit", editor)).status, 403);
+
+  const { data: accepted } = await call("/submit", { body: { access_key: form.accessKey, message: "Hello!" } });
+  const submission = path + "/submissions/" + accepted.submissionId;
+  assert.equal((await call(submission, { method: "PATCH", cookie: editor.cookie, body: { folder: "spam" } })).status, 200);
+
+  assert.equal((await changeAccess(viewer.user, "edit")).status, 200);
+  assert.equal((await call("/me", { cookie: viewer.cookie })).data.workspace.canManageForms, true);
+  assert.equal((await changeAccess(viewer.user, "view")).status, 200);
+  assert.equal((await call("/me", { cookie: viewer.cookie })).data.workspace.canManageForms, false);
+
+  plan("free");
+  assert.equal((await call("/me", { cookie: editor.cookie })).data.workspace.canManageForms, false);
+  assert.equal((await call(path + "/submissions?folder=spam", { cookie: editor.cookie })).status, 200);
+  assert.equal((await call(path, { method: "PATCH", cookie: editor.cookie, body: { name: "Downgraded" } })).status, 403);
+  assert.equal((await changeAccess(viewer.user, "edit")).status, 403);
+  assert.equal((await changeAccess(editor.user, "view")).status, 200);
+  plan("pro");
+  assert.equal((await call("/me", { cookie: editor.cookie })).data.workspace.canManageForms, false);
+});

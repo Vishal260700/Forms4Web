@@ -1,0 +1,195 @@
+import { AlignLeft, Columns2, Eye, LayoutList, Mail, Moon, PanelTop, Rows3, Sparkles, TextCursorInput, Type } from 'lucide-react';
+import { useState } from 'react';
+import { productApi, useProductAction } from './api';
+import { ProductButton, ProductNotice } from './components';
+import NotificationPreview, { FieldTemplateInput } from './NotificationPreview';
+import WorkspaceDialog from './WorkspaceDialog';
+import { LinkedEmailsDialog, useLinkedAddresses } from './WorkspaceLinkedEmails';
+import { UpgradeFeatureButton } from './WorkspaceUpgrade';
+import './form-notifications.css';
+
+const exampleHtml = '<h2 style="color:#61378a">{{form.name}}</h2>\n<p>From {field:name}</p>\n<p>{field:message}</p>';
+const layouts = [
+  { id: 'summary', title: 'Summary card', icon: PanelTop, description: 'The standard notification with a summary of each field.' },
+  { id: 'plain', title: 'Plain text', icon: AlignLeft, description: 'A simple notification with one line per field.' },
+  { id: 'minimal', title: 'Minimal', icon: Rows3, description: 'A quiet layout with room around field values.' },
+  { id: 'letter', title: 'Letter', icon: LayoutList, description: 'A letter-style layout with more room for long responses.' },
+  { id: 'modern', title: 'Modern', icon: Sparkles, description: 'A color accent and a card for each field.', pro: true },
+  { id: 'elegant', title: 'Elegant', icon: Type, description: 'Serif headings with a restrained palette.', pro: true },
+  { id: 'compact', title: 'Compact', icon: Columns2, description: 'A two-column view for scanning labels and values.', pro: true },
+  { id: 'bold', title: 'Bold', icon: PanelTop, description: 'A strong title band and high-contrast field labels.', pro: true },
+  { id: 'dark', title: 'Dark', icon: Moon, description: 'A dark background with light labels and values.', pro: true },
+  { id: 'custom', title: 'Custom HTML', icon: TextCursorInput, description: 'Use your own formatting and field placeholders.', pro: true },
+];
+
+function NotificationTemplates({ form, layout, canUseProTemplates, onSelect, onClose }) {
+  const [selected, setSelected] = useState(layout);
+  const [preview, setPreview] = useState(null);
+
+  return <>
+    <WorkspaceDialog title="Choose an email template" description="Preview a layout with sample fields before selecting it." onClose={onClose} wide>
+      {close => <>
+        <fieldset className="form-template-options">
+          <legend>Message layout</legend>
+          {layouts.map(template => {
+            const { id, title, icon: Icon, description, pro } = template;
+            return <div className="form-template-option" key={id}>
+              <label>
+                <Icon size={20} aria-hidden="true" />
+                <span><strong>{title}</strong>{pro && <small className="form-template-plan">Pro</small>}<small>{description}</small></span>
+                <input type="radio" name="template-choice" value={id} disabled={pro && !canUseProTemplates} checked={selected === id} onChange={() => setSelected(id)} />
+              </label>
+              <ProductButton styleType="text" aria-haspopup="dialog" aria-label={`Preview ${title} template`} onClick={() => setPreview(template)}>
+                <Eye size={16} aria-hidden="true" /> Preview
+              </ProductButton>
+            </div>;
+          })}
+        </fieldset>
+        <div className="product-actions">
+          {!canUseProTemplates && <UpgradeFeatureButton feature="email-templates" title="Pro email templates" description="Choose from the full gallery or design a custom HTML notification." styleType="text">Explore Pro templates</UpgradeFeatureButton>}
+          <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
+          <ProductButton onClick={() => { onSelect(selected); close(); }}>Use template</ProductButton>
+        </div>
+      </>}
+    </WorkspaceDialog>
+    {preview && <NotificationPreview form={form} template={preview} onClose={() => setPreview(null)} />}
+  </>;
+}
+
+export default function FormNotifications({ form, session, onForm }) {
+  const canUseProTemplates = session.capabilities?.customNotificationHtml;
+  const linkedAddresses = useLinkedAddresses(session.workspace.id);
+  const { data, error, loading, reload } = linkedAddresses;
+  const [primary, setPrimary] = useState(form.recipientEmail);
+  const [routes, setRoutes] = useState(() => Object.fromEntries([
+    ...(form.recipientEmails ?? []).slice(1).map(email => [email, 'to']),
+    ...(form.ccEmails ?? []).map(email => [email, 'cc']),
+    ...(form.bccEmails ?? []).map(email => [email, 'bcc']),
+  ]));
+  const [notice, setNotice] = useState('');
+  const [layout, setLayout] = useState(form.notificationLayout ?? 'plain');
+  const [html, setHtml] = useState(form.notificationHtml ?? '');
+  const [logoUrl, setLogoUrl] = useState(form.notificationLogoUrl ?? '');
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [managingAddresses, setManagingAddresses] = useState(false);
+  const [draft, setDraft] = useState(null);
+  const action = useProductAction();
+  const addresses = data?.addresses ?? [];
+  const limit = data?.recipientLimit ?? 1;
+  const primaryOptions = [primary, ...addresses.filter(address => routes[address.email] === 'to').map(address => address.email), data?.defaultEmail];
+  const selectedPrimary = primaryOptions.find(email => addresses.some(address => address.email === email)) ?? '';
+  const additional = limit > 1 ? addresses.filter(address => address.email !== selectedPrimary && routes[address.email]) : [];
+  const count = (selectedPrimary ? 1 : 0) + additional.length;
+  const editingHtml = layout === 'custom' && canUseProTemplates;
+  const savedTemplate = layouts.find(item => item.id === layout);
+  const unavailableTemplate = Boolean(savedTemplate?.pro && !canUseProTemplates);
+  const selectedTemplate = unavailableTemplate ? layouts.find(item => item.id === 'plain') : savedTemplate;
+  const recipients = [selectedPrimary, ...additional.filter(item => routes[item.email] === 'to').map(item => item.email)].filter(Boolean);
+  const routing = limit > 1 ? {
+    recipientEmails: recipients,
+    ccEmails: additional.filter(item => routes[item.email] === 'cc').map(item => item.email),
+    bccEmails: additional.filter(item => routes[item.email] === 'bcc').map(item => item.email),
+  } : selectedPrimary === form.recipientEmail ? {} : { recipientEmail: selectedPrimary };
+
+  function updateAddresses(next) {
+    linkedAddresses.update(next);
+    const available = new Set(next.addresses.map(address => address.email));
+    setPrimary(current => available.has(current) ? current : next.addresses.find(address => routes[address.email] === 'to')?.email ?? next.defaultEmail);
+    setRoutes(current => Object.fromEntries(Object.entries(current).filter(([email]) => available.has(email))));
+  }
+
+  function emailSettings(formElement) {
+    const values = new FormData(formElement);
+    return {
+      ...routing,
+      notificationSubject: values.get('notificationSubject'),
+      notificationSenderName: values.get('notificationSenderName'),
+      ...(unavailableTemplate ? {} : { notificationLayout: layout }),
+      ...(editingHtml ? { notificationHtml: html, notificationLogoUrl: logoUrl } : {}),
+    };
+  }
+
+  function save(event) {
+    event.preventDefault();
+    setNotice('');
+    const formElement = event.currentTarget;
+    const values = new FormData(formElement);
+    void action.run(async () => {
+      const { form: updated } = await productApi(`/forms/${encodeURIComponent(form.id)}`, {
+        method: 'PATCH', body: {
+          ...emailSettings(formElement), redirectUrl: values.get('redirectUrl'),
+          allowSubmittedRedirect: values.has('allowSubmittedRedirect'),
+          ...(limit > 1 ? { allowSubmittedCc: values.has('allowSubmittedCc') } : {}),
+        },
+      });
+      setPrimary(updated.recipientEmail);
+      setHtml(updated.notificationHtml ?? '');
+      setLogoUrl(updated.notificationLogoUrl ?? '');
+      onForm(updated);
+      setNotice('Email configuration saved.');
+    });
+  }
+
+  return <section className="product-panel form-settings-panel" id="form-settings-email" aria-labelledby="form-settings-heading-email">
+    <header className="form-settings-heading">
+      <span className="form-feature-icon" data-color="rose"><Mail size={21} aria-hidden="true" /></span>
+      <div><h2 id="form-settings-heading-email">Email configuration</h2><p>Choose recipients and customize the message sent for each new submission.</p></div>
+    </header>
+    <ProductNotice error={error || action.error}>{notice}</ProductNotice>
+    {loading && <p className="product-field-hint" role="status">Loading verified addresses…</p>}
+    {error && <div className="product-actions"><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></div>}
+    {data && <form className="product-fields" onSubmit={save}>
+      <label>Send submissions to<select value={selectedPrimary} onChange={event => setPrimary(event.target.value)} required>{addresses.map(address => <option key={address.email} value={address.email}>{address.email}</option>)}</select></label>
+      {session.workspace.role === 'owner'
+        ? <div><ProductButton styleType="text" aria-haspopup="dialog" onClick={() => setManagingAddresses(true)}>Manage linked emails</ProductButton></div>
+        : <p className="product-field-hint">Your workspace owner manages linked recipient addresses.</p>}
+      {limit > 1 && addresses.length > 1 && <fieldset className="product-notification-routes">
+        <legend>Additional recipients</legend>
+        <p className="product-field-hint">{count} of {limit} recipients selected, including CC and BCC.</p>
+        {addresses.filter(address => address.email !== selectedPrimary).map(address => <label key={address.email}>{address.email}
+          <select value={routes[address.email] || ''} onChange={event => setRoutes({ ...routes, [address.email]: event.target.value })}>
+            <option value="">Off</option><option value="to">To</option><option value="cc">CC</option><option value="bcc">BCC</option>
+          </select>
+        </label>)}
+      </fieldset>}
+      {limit > 1 && <label className="form-settings-switch">
+        <span>Allow CC from website submissions<span className="product-field-hint">A submitted <code>ccemail</code> field can add verified workspace addresses within your plan limit.</span></span>
+        <input name="allowSubmittedCc" type="checkbox" role="switch" defaultChecked={form.allowSubmittedCc} />
+      </label>}
+      {limit <= 1 && <div className="form-settings-locked">
+        <p className="product-field-hint">Add more recipients or send a copy with CC or BCC.</p>
+        <UpgradeFeatureButton feature="email-recipients" title="Multiple email recipients" description="Send submissions to additional verified addresses, including CC and BCC.">Unlock CC and BCC</UpgradeFeatureButton>
+      </div>}
+      <FieldTemplateInput label="Subject" name="notificationSubject" maxLength={160} defaultValue={form.notificationSubject} placeholder="New message from {field:name}" />
+      <label>Sender display name <span className="product-field-hint">Optional</span><input name="notificationSenderName" maxLength={100} defaultValue={form.notificationSenderName} placeholder="Website contact form" /><span className="product-field-hint">Overrides a submitted <code>from_name</code>. The service keeps its verified sending address.</span></label>
+      <label>After-submit redirect <span className="product-field-hint">Optional</span><input name="redirectUrl" type="url" defaultValue={form.redirectUrl} placeholder="https://example.com/thanks" maxLength={2000} /><span className="product-field-hint">Use this URL as the default confirmation for native HTML submissions.</span></label>
+      <label className="form-settings-switch">
+        <span>Allow a redirect from the HTML form<span className="product-field-hint">A hidden <code>redirect</code> field can point to an HTTPS page on the submitting site’s host and port.</span></span>
+        <input name="allowSubmittedRedirect" type="checkbox" role="switch" defaultChecked={form.allowSubmittedRedirect === true} />
+      </label>
+      <div className="form-settings-divider form-preview-controls">
+        <div><h3>Email template</h3><p>{selectedTemplate?.title}</p></div>
+        <div className="product-actions">
+          <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => setShowTemplates(true)}>Change template</ProductButton>
+          <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={!selectedPrimary || count > limit}
+            onClick={event => setDraft(emailSettings(event.currentTarget.form))}>Preview email</ProductButton>
+        </div>
+      </div>
+      {unavailableTemplate && <p className="product-field-hint">Notifications use Plain text on this plan. Upgrade to restore your saved {savedTemplate.title} template.</p>}
+      {editingHtml && <>
+        <label>HTML template<textarea rows={8} maxLength={12000} required spellCheck={false} value={html} placeholder={exampleHtml} onChange={event => setHtml(event.target.value)} />
+          <span className="product-field-hint">Use headings, paragraphs, lists, tables, fixed HTTPS links, and inline styles for color, typography, and spacing. Insert fields as text with <code>{'{field:message}'}</code>.</span>
+        </label>
+        <label>Notification logo URL <span className="product-field-hint">Optional</span>
+          <input type="url" maxLength={2000} placeholder="https://example.com/logo.png" value={logoUrl} onChange={event => setLogoUrl(event.target.value)} />
+          <span className="product-field-hint">Use a fixed HTTPS image URL. The preview marks where the logo appears in delivered emails.</span>
+        </label>
+      </>}
+      {count > limit && <p className="product-field-hint" role="status">Turn off additional recipients until the selection fits your plan.</p>}
+      <div className="product-actions"><ProductButton type="submit" disabled={action.busy || !selectedPrimary || count > limit}>{action.busy ? 'Saving…' : 'Save email configuration'}</ProductButton></div>
+    </form>}
+    {managingAddresses && <LinkedEmailsDialog session={session} resource={linkedAddresses} onChange={updateAddresses} onClose={() => setManagingAddresses(false)} />}
+    {showTemplates && <NotificationTemplates form={form} layout={selectedTemplate?.id ?? 'plain'} canUseProTemplates={canUseProTemplates} onSelect={setLayout} onClose={() => setShowTemplates(false)} />}
+    {draft && <NotificationPreview form={form} draft={draft} onClose={() => setDraft(null)} />}
+  </section>;
+}

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Current Forms4Web service health and independently recorded availability.">
+    <meta name="theme-color" content="#faf7fc">
+    <title>Service status · Forms4Web</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/service-status/status.css">
+    <script src="/service-status/status.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <p class="wordmark"><img src="/favicon.svg" width="34" height="34" alt=""><span>Forms<span>4</span>Web</span></p>
+        <nav class="site-navigation" aria-label="Service status">
+          <a href="/" id="status-link" aria-current="page">Status</a>
+          <a href="/incidents" id="incidents-link">Incidents</a>
+          <a href="/maintenance" id="maintenance-link">Maintenance</a>
+          <a id="app-link" class="text-link" hidden>Forms4Web website</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main" class="wrap content" tabindex="-1">
+      <div id="status-view">
+        <h1>Service status</h1>
+        <p class="intro">Availability measured by an independent monitor.</p>
+
+        <section id="banner" class="status-banner" data-state="unknown" aria-labelledby="summary">
+          <div class="banner-state" role="status" aria-atomic="true">
+            <span class="state-dot" aria-hidden="true"></span>
+            <div>
+              <h2 id="summary">Loading service status</h2>
+              <p id="update-note" hidden></p>
+            </div>
+          </div>
+          <button id="refresh" class="refresh" type="button" aria-disabled="true">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14-5L4 8m0-5v5h5m-5 5a8 8 0 0 0 14 5l2-2m0 5v-5h-5"/></svg>
+            Refresh
+          </button>
+        </section>
+
+        <section id="announcements" class="panel announcements" aria-labelledby="announcements-heading" hidden>
+          <h2 id="announcements-heading">Incidents and maintenance</h2>
+          <p id="announcements-empty" class="archive-state" hidden>No open incidents or upcoming maintenance.</p>
+          <ul id="active-announcements" class="announcement-list" hidden></ul>
+        </section>
+
+        <section id="components" class="panel" aria-labelledby="services-heading" hidden>
+          <h2 id="services-heading">Services</h2>
+          <ul id="service-legend" class="legend" aria-label="Service history legend" hidden>
+            <li data-state="operational"><span aria-hidden="true"></span>Operational</li>
+            <li data-state="degraded"><span aria-hidden="true"></span>Degraded</li>
+            <li data-state="outage"><span aria-hidden="true"></span>Outage</li>
+            <li data-state="unobserved"><span aria-hidden="true"></span>Unobserved</li>
+          </ul>
+          <ul id="services" class="services"></ul>
+          <template id="service-history-template">
+            <div class="history service-history">
+              <p class="observed-uptime" hidden></p>
+              <p class="coverage"></p>
+              <div class="calendar" aria-hidden="true"></div>
+              <div class="calendar-range" aria-hidden="true"></div>
+              <details class="history-details">
+                <summary>View daily checks</summary>
+                <ul class="daily-checks"></ul>
+              </details>
+            </div>
+          </template>
+        </section>
+
+        <section id="availability-history" class="panel history" aria-labelledby="history-heading">
+          <div class="history-heading">
+            <h2 id="history-heading">Last 90 days</h2>
+            <p id="uptime" class="observed-uptime" hidden></p>
+          </div>
+          <p id="coverage" class="coverage">Overall uptime tracks whether the main health endpoint responded. Individual service histories show their own checks.</p>
+          <div id="calendar" class="calendar" aria-hidden="true" hidden></div>
+          <div id="calendar-range" class="calendar-range" aria-hidden="true" hidden></div>
+          <ul id="legend" class="legend" aria-label="Availability history legend" hidden>
+            <li data-state="operational"><span aria-hidden="true"></span>Operational</li>
+            <li data-state="degraded"><span aria-hidden="true"></span>Degraded</li>
+            <li data-state="outage"><span aria-hidden="true"></span>Outage</li>
+            <li data-state="unobserved"><span aria-hidden="true"></span>Unobserved</li>
+          </ul>
+          <details id="daily" class="history-details" hidden>
+            <summary>View daily checks</summary>
+            <ul id="daily-checks" class="daily-checks"></ul>
+          </details>
+        </section>
+      </div>
+
+      <section id="archive-view" aria-labelledby="archive-title" hidden>
+        <h1 id="archive-title"></h1>
+        <p id="archive-intro" class="intro"></p>
+        <div class="panel archive-panel">
+          <div class="archive-toolbar">
+            <h2 id="archive-month" tabindex="-1"></h2>
+            <nav class="month-navigation" aria-label="Browse by month">
+              <a id="previous-month" class="month-link">Previous month</a>
+              <a id="next-month" class="month-link">Next month</a>
+              <a id="current-month" class="text-link" hidden>This month</a>
+            </nav>
+          </div>
+          <p id="archive-state" class="archive-state" role="status"></p>
+          <div id="archive-retry-wrap" hidden><button type="button" class="refresh" id="archive-retry">Try again</button></div>
+          <ul id="archived-announcements" class="announcement-list" hidden></ul>
+        </div>
+      </section>
+
+      <noscript><p>Enable JavaScript to view the status page, or <a class="text-link" href="/api/status">open the status data</a>.</p></noscript>
+    </main>
+  </body>
+</html>

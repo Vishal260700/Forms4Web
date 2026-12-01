@@ -1,0 +1,11 @@
+personal_account_id   = "000000000000"
+aws_region            = "us-east-1"
+app_domain             = "forms4web.io"
+enable_public_ingress = false
+# alert_email         = "operator@example.com"
+# existing_vpc_id    = "vpc-00000000000000000"
+# enable_workspace_identity = true
+# existing_ses_receipt_rule_set = "existing-active-rules"
+# For the existing Bitebrake zone, set app_domain to "bitebrake.com".
+# bitebrake_zone_id             = "Z00000000000000000000"
+# enable_bitebrake_apex_cutover = false

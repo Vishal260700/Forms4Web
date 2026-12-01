@@ -1,0 +1,657 @@
+import { ArrowUpRight, CreditCard, FileDown, Gauge, HardDrive, Mail, Plus, ReceiptText, Sparkles, UsersRound } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { planName } from '../content/plans';
+import { policies } from '../content/policies';
+import { productApi, useProductAction, useProductResource } from './api';
+import { checkoutSubtotal, formatBillingAmount } from './billing-money';
+import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import WorkspaceDialog from './WorkspaceDialog';
+import { UserJotButton, useWorkspaceUserJot } from './WorkspaceUserJot';
+import WorkspaceBillingDetails from './WorkspaceBillingDetails';
+import WorkspacePlanChange from './WorkspacePlanChange';
+import { BillingCycleSelector, SubscriptionPlanSupport, UpgradePlansDialog } from './WorkspaceUpgrade';
+import './workspace-settings.css';
+
+const addons = [
+  { sku: 'linkedAddresses', label: 'Linked email addresses', allowance: '25 additional addresses per pack', icon: Mail, color: 'lavender' },
+  { sku: 'whiteLabel', label: 'Email branding removal', allowance: 'Remove Forms for Web branding from submission emails', icon: Sparkles, color: 'gold' },
+  { sku: 'storage', label: 'Attachment storage', allowance: '10 GB of additional storage per pack', icon: HardDrive, color: 'mint' },
+  { sku: 'seats', label: 'Extra team seats', allowance: 'One additional teammate per seat', icon: UsersRound, color: 'lavender' },
+];
+const invoiceStatus = { open: 'Open', paid: 'Paid', uncollectible: 'Uncollectible', void: 'Void' };
+const invoiceDateFormat = { dateStyle: 'medium' };
+const subscriptionLabels = {
+  active: 'Active', trialing: 'In trial', past_due: 'Payment overdue', unpaid: 'Payment required',
+  incomplete: 'Payment pending', incomplete_expired: 'Payment expired', paused: 'Paused', canceled: 'Ended',
+};
+const paymentRecovery = new Set(['past_due', 'unpaid', 'incomplete']);
+
+function goToStripe(value) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || !['checkout.stripe.com', 'billing.stripe.com'].includes(url.hostname)) {
+    throw new Error('Billing returned an unexpected destination. Please try again.');
+  }
+  window.location.assign(url.href);
+}
+
+function InvoiceHistory() {
+  const [cursors, setCursors] = useState([null]);
+  const cursor = cursors.at(-1);
+  const path = '/billing/invoices' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '');
+  const { data, error, loading, reload } = useProductResource(path);
+  const date = useProductDate(invoiceDateFormat);
+  const invoices = data?.invoices ?? [];
+
+  return (
+    <section className="product-panel" aria-labelledby="invoice-history-heading">
+      <div className="product-panel-heading">
+        <div><h2 id="invoice-history-heading">Invoice history</h2><p>View your workspace invoices and download copies from Stripe.</p></div>
+        <span className="product-icon-tile" data-color="lavender"><ReceiptText size={21} aria-hidden="true" /></span>
+      </div>
+      {loading && <ProductLoading label="Loading invoices…" />}
+      <ProductNotice error={error} />
+      {error && <ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton>}
+      {data && invoices.length === 0 && <p className="product-inline-note">No finalized invoices on this page.</p>}
+      {invoices.length > 0 && <ul className="product-team-list product-invoice-list">
+        {invoices.map(invoice => (
+          <li key={invoice.id}>
+            <div className="product-row-grow"><strong>{invoice.number || 'Invoice'}</strong><small>{date(invoice.created)}</small></div>
+            <span className="product-pill" data-state={invoice.status === 'paid' ? 'good' : undefined}>{invoiceStatus[invoice.status]}</span>
+            <strong className="product-invoice-total">{formatBillingAmount(invoice.total, invoice.currency)}</strong>
+            <div className="product-actions">
+              {invoice.hostedUrl && <a className="product-button product-button-secondary" href={invoice.hostedUrl} target="_blank" rel="noreferrer" aria-label={`View invoice ${invoice.number ?? ''} in Stripe`.trim()}>View invoice <ArrowUpRight size={15} aria-hidden="true" /></a>}
+              {invoice.pdfUrl && <a className="product-button product-button-text" href={invoice.pdfUrl} target="_blank" rel="noreferrer" aria-label={`Download invoice ${invoice.number ?? ''} PDF`.trim()}>Download PDF</a>}
+            </div>
+          </li>
+        ))}
+      </ul>}
+      {(cursors.length > 1 || data?.nextCursor) && <div className="product-pagination" role="group" aria-label="Invoice history pages">
+        <p aria-live="polite">Page {cursors.length}</p>
+        {cursors.length > 1 && <ProductButton styleType="secondary" onClick={() => setCursors(current => current.slice(0, -1))}>Newer invoices</ProductButton>}
+        {data?.nextCursor && <ProductButton styleType="secondary" onClick={() => setCursors(current => [...current, data.nextCursor])}>Older invoices</ProductButton>}
+      </div>}
+    </section>
+  );
+}
+
+function CurrentSubscription({ subscription, workspacePlan, loading, children }) {
+  const date = useProductDate(invoiceDateFormat);
+  const { status, plan, interval, currentPeriodEnd, cancellationScheduled, cancelAt } = subscription ?? {};
+  const active = status === 'active' || status === 'trialing';
+  const paymentRequired = paymentRecovery.has(status);
+  return <>
+    <div className="product-billing-status">
+      <span className="product-pill" data-state="good">{planName(workspacePlan)} plan</span>
+      {status && <span className="product-pill" data-state={paymentRequired ? 'bad' : undefined}>{subscriptionLabels[status]}</span>}
+      {active && interval && <span className="product-pill">{interval === 'year' ? 'Annual billing' : 'Monthly billing'}</span>}
+    </div>
+    {children}
+    {loading && <ProductLoading label="Checking your subscription…" />}
+    {cancellationScheduled && <p className="product-inline-note" role="status">
+      {cancelAt ? `Cancellation scheduled for ${date(cancelAt)}.` : 'Cancellation is scheduled.'}
+    </p>}
+    {!cancellationScheduled && currentPeriodEnd && <p className="product-inline-note">
+      Current billing period ends <time dateTime={new Date(currentPeriodEnd).toISOString()}>{date(currentPeriodEnd)}</time>.
+    </p>}
+    {paymentRequired && <p className="product-inline-note" role="status">
+      Open the billing portal to review your payment method and any open invoice.
+    </p>}
+    {active && plan && plan !== workspacePlan && <p className="product-inline-note" role="status">
+      Stripe shows the {planName(plan)} plan. Workspace access updates after billing sync.
+    </p>}
+  </>;
+}
+
+function downloadProcessingOverview() {
+  const { summary, sections } = policies.dpa;
+  const text = ['Forms for Web — Data processing overview', summary, ...sections.map(([title, paragraph]) => title + '\n' + paragraph)].join('\n\n');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'forms4web-data-processing-overview.txt';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function AddonRows({ interval, rates, checkoutPrices, children, target }) {
+  const targetedRow = useRef(null);
+  useEffect(() => {
+    const row = targetedRow.current;
+    if (!row) return;
+    const frame = window.requestAnimationFrame(() => {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [target]);
+
+  return (
+    <ul className="product-billing-addons">
+      {addons.map(addon => {
+        const { sku, label, allowance, icon: Icon, color } = addon;
+        const rate = rates?.[sku];
+        return (
+          <li key={sku} className="product-billing-addon"
+            ref={target === sku ? targetedRow : undefined}
+            tabIndex={target === sku ? -1 : undefined}
+            data-addons-target={target === sku || undefined}>
+            <span className="product-icon-tile" data-color={color}><Icon size={19} aria-hidden="true" /></span>
+            <div>
+              <h3>{label}</h3>
+              <p>{allowance}</p>
+              {rate
+                ? <p className="product-billing-addon-price">{formatBillingAmount(rate.amount, rate.currency)} per {interval}</p>
+                : checkoutPrices?.has(sku) && <p className="product-billing-addon-price">Price unavailable</p>}
+            </div>
+            {children(addon)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function CheckoutAddonSummary({ selected, interval, prices, busy, onEdit }) {
+  const total = checkoutSubtotal(selected);
+  return <section className="product-checkout-addons" aria-label="Checkout add-ons">
+    <div className="product-checkout-addons-header">
+      <h3>Checkout add-ons</h3>
+      <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy} onClick={onEdit}>
+        {selected.length ? 'Edit add-ons' : 'Choose add-ons'}
+      </ProductButton>
+    </div>
+    {selected.length > 0 && <>
+      <ul>{selected.map(({ sku, label, quantity }) => <li key={sku}>{label}{sku !== 'whiteLabel' && ` × ${quantity.toLocaleString()}`}</li>)}</ul>
+      <p>{total ? `${formatBillingAmount(total.subtotal, total.currency)} per ${interval} in add-ons` : prices.loading ? 'Loading add-on pricing…' : 'Review add-ons with unavailable or mismatched prices.'}</p>
+    </>}
+  </section>;
+}
+
+function CheckoutAddonsDialog({ canManage, canEdit, interval, onInterval, prices, rates, whiteLabel, onWhiteLabel, capacity, onCapacity, enabled, invalidCapacity, onClose, onContinue, target, returnToPlans }) {
+  const { loading, error, reload } = prices;
+
+  return (
+    <WorkspaceDialog title="Subscription add-ons" description="Add capacity or remove email branding with a Pro or Agency subscription." onClose={onClose}>
+      {close => (
+        <>
+          {canEdit && <div className="product-upgrade-toolbar"><BillingCycleSelector interval={interval} onInterval={onInterval} /></div>}
+          {loading && <ProductLoading label="Loading add-on prices…" />}
+          <ProductNotice error={error} />
+          {error && <ProductButton styleType="secondary" onClick={reload}>Retry prices</ProductButton>}
+          <AddonRows interval={interval} rates={rates} checkoutPrices={loading ? undefined : enabled} target={target}>
+            {({ sku, label }) => canEdit && enabled.has(sku) && (sku === 'whiteLabel'
+              ? <input type="checkbox" aria-label={label} checked={whiteLabel} onChange={event => onWhiteLabel(event.target.checked)} />
+              : <label><input type="number" min="0" step="1" aria-label={label} value={capacity[sku] ?? ''} placeholder="0"
+                  onChange={event => onCapacity({ ...capacity, [sku]: event.target.value })} /></label>)}
+          </AddonRows>
+          {!canManage && <p className="product-inline-note">The workspace owner manages add-ons.</p>}
+          {invalidCapacity && <p className="product-inline-note" role="status">Enter a whole number of packs or seats, starting at zero.</p>}
+          <div className="product-actions product-billing-addon-actions">
+            {!returnToPlans && <ProductButton styleType="secondary" onClick={close}>{canEdit ? 'Keep selections' : 'Close'}</ProductButton>}
+            {canEdit && <ProductButton disabled={invalidCapacity} onClick={onContinue}>{returnToPlans ? 'Back to plans' : 'Choose a plan'}</ProductButton>}
+          </div>
+        </>
+      )}
+    </WorkspaceDialog>
+  );
+}
+
+function AddonReview({ quote, processing }) {
+  const heading = useRef(null);
+  useEffect(() => heading.current?.focus({ preventScroll: true }), []);
+  const estimate = formatBillingAmount(Math.abs(quote.adjustment), quote.currency);
+
+  return (
+    <div className="product-addon-review">
+      <h3 ref={heading} tabIndex={-1}>Review add-on changes</h3>
+      <ul>
+        {quote.changes.map(({ sku, before, after, amount }) => {
+          const addon = addons.find(item => item.sku === sku);
+          return (
+            <li key={sku}>
+              <div><strong>{addon.label}</strong><p>{before.toLocaleString()} → {after.toLocaleString()}</p></div>
+              {amount !== null && <span>{formatBillingAmount(amount * after, quote.currency)} per {quote.interval}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="product-addon-estimate"><strong>{quote.adjustment < 0 ? 'Estimated credit' : 'Estimated charge'} for this billing period</strong><strong>{estimate}</strong></p>
+      <p>Stripe accounts for your balance and attempts payment using your saved method. Credits reduce future invoices. Recurring amounts are shown before taxes and discounts.</p>
+      <p>Changes take effect after Stripe applies the update. Lower limits can affect new team invitations, email links, and uploads.</p>
+      {processing && <p role="status">Stripe is still processing this change. Retry confirmation to check the same request.</p>}
+    </div>
+  );
+}
+
+function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpdate, target }) {
+  const resource = useProductResource(canManage && canPay ? '/billing/addons' : null);
+  const [draft, setDraft] = useState({});
+  const [quote, setQuote] = useState(null);
+  const [outcome, setOutcome] = useState(null);
+  const { busy, error, run, clearError } = useProductAction();
+  const available = resource.data?.addons ?? {};
+  const eligibleChanges = Object.fromEntries(Object.entries(draft).filter(([sku, value]) => {
+    return available[sku] && Number(value || 0) !== available[sku].quantity;
+  }).map(([sku, value]) => [sku, Number(value || 0)]));
+  const hasChanges = Object.keys(eligibleChanges).length > 0;
+  const invalidChanges = Object.entries(eligibleChanges).some(([sku, value]) =>
+    !Number.isSafeInteger(value) || value < 0 || (!available[sku].canIncrease && value > available[sku].quantity));
+  const rates = Object.fromEntries(Object.entries(available).filter(([, rate]) => rate.amount !== null)
+    .map(([sku, rate]) => [sku, { amount: rate.amount, currency: resource.data.currency }]));
+  const invoiceUrl = outcome?.invoiceUrl ?? resource.data?.invoiceUrl;
+  const pendingPayment = outcome?.status === 'pending' || resource.data?.state === 'pending';
+  const unavailable = !canPay || resource.data?.state === 'unavailable';
+  const providerIssue = unavailable || resource.error || error?.status === 502;
+
+  function review() {
+    setOutcome(null);
+    void run(async () => setQuote(await productApi('/billing/addons/review', {
+      method: 'POST', body: { quantities: eligibleChanges },
+    })));
+  }
+
+  function refresh() {
+    setQuote(null);
+    setDraft({});
+    setOutcome(null);
+    clearError();
+    resource.reload();
+    onUpdate();
+  }
+
+  function confirm() {
+    void run(async () => {
+      const response = await productApi('/billing/addons/apply', { method: 'POST', body: { quote: quote.quote } });
+      setOutcome(response);
+      if (response.status !== 'processing') {
+        setQuote(null);
+        setDraft({});
+        resource.reload();
+        onUpdate();
+      }
+    });
+  }
+
+  return (
+    <WorkspaceDialog title="Subscription add-ons" description="Manage the add-ons billed with your existing subscription." onClose={onClose} busy={busy}>
+      {close => (
+        <>
+          <ProductNotice error={error || resource.error}>
+            {outcome?.status === 'applied' ? 'Stripe applied your add-on changes. Workspace limits refresh after billing sync.' : ''}
+          </ProductNotice>
+          {!canManage && <p className="product-inline-note">The workspace owner manages add-ons.</p>}
+          {resource.loading && <ProductLoading label="Checking your subscription…" />}
+          {canManage && unavailable && <p className="product-inline-note">{resource.data?.reason || 'Billing is unavailable for this workspace.'}</p>}
+          {pendingPayment && <p className="product-inline-note" role="status">Stripe is waiting for payment. Access stays on your existing add-ons until Stripe applies the change.</p>}
+          {!quote && !pendingPayment && resource.data?.state === 'ready' && (
+            <AddonRows interval={resource.data.interval} rates={rates} target={target}>
+              {({ sku, label }) => {
+                const item = available[sku];
+                const quantity = draft[sku] ?? item?.quantity;
+                if (!item || (!item.canIncrease && !item.quantity)) return null;
+                return sku === 'whiteLabel'
+                  ? <input type="checkbox" aria-label={label} checked={Boolean(quantity)}
+                      onChange={event => setDraft(current => ({ ...current, [sku]: Number(event.target.checked) }))} />
+                  : <input type="number" min="0" max={item.canIncrease ? undefined : item.quantity} step="1" aria-label={label}
+                      value={quantity} onChange={event => setDraft(current => ({ ...current, [sku]: event.target.value }))} />;
+              }}
+            </AddonRows>
+          )}
+          {target === 'storage' && !quote && !pendingPayment && !resource.loading && resource.data?.state !== 'ready' && (
+            <AddonRows target={target}>{() => null}</AddonRows>
+          )}
+          {quote && <AddonReview quote={quote} processing={outcome?.status === 'processing'} />}
+          {invalidChanges && <p className="product-inline-note" role="status">Enter a valid whole number of packs or seats.</p>}
+          <div className="product-actions product-billing-addon-actions">
+            {(providerIssue || pendingPayment) && canManage && canPay && <ProductButton styleType="secondary" disabled={busy} onClick={() => { close(); onPortal(); }}>Billing portal</ProductButton>}
+            {providerIssue && canManage && <UserJotButton styleType="text" disabled={busy} target={{ to: 'messages', compose: { text: 'I have a question about my subscription add-ons.' } }} onBeforeOpen={close}>Contact support</UserJotButton>}
+            {pendingPayment && invoiceUrl && <a className="product-button product-button-primary" href={invoiceUrl} target="_blank" rel="noreferrer">Pay invoice in Stripe <ArrowUpRight size={16} aria-hidden="true" /></a>}
+            {(pendingPayment || outcome?.status === 'applied' || resource.error) && <ProductButton styleType="secondary" disabled={busy} onClick={refresh}>Refresh status</ProductButton>}
+            {quote && <ProductButton styleType="secondary" disabled={busy} onClick={() => { setQuote(null); clearError(); }}>Back to selection</ProductButton>}
+            {quote
+              ? <ProductButton disabled={busy} onClick={confirm}>{busy ? 'Confirming…' : outcome?.status === 'processing' || error?.status === 502 ? 'Retry confirmation' : 'Confirm add-on changes'}</ProductButton>
+              : <ProductButton disabled={busy || unavailable || pendingPayment || !hasChanges || invalidChanges} onClick={review}>{busy ? 'Preparing review…' : 'Review changes'}</ProductButton>}
+            <ProductButton styleType="text" disabled={busy} onClick={close}>Close</ProductButton>
+          </div>
+        </>
+      )}
+    </WorkspaceDialog>
+  );
+}
+
+function UsageCard({ workspace }) {
+  const { data, error, reload } = useProductResource(`/dashboard/usage?workspace=${encodeURIComponent(workspace.id)}`, workspace.id, 15_000);
+  const usage = data?.usage ?? workspace.submissionUsage;
+  const used = usage?.used ?? workspace.submissionsUsed ?? 0;
+  const limit = usage?.limit ?? workspace.submissionLimit ?? 0;
+  const resetText = usage?.resetsAt && new Date(usage.resetsAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric', timeZone: 'UTC' });
+
+  return (
+    <section className="product-panel product-billing-usage">
+      <div className="product-panel-heading">
+        <div><h2>Usage this month</h2><p>Accepted submissions across this workspace</p></div>
+        <span className="product-icon-tile" data-color="mint"><Gauge size={21} aria-hidden="true" /></span>
+      </div>
+      <p className="product-billing-status"><strong>{used.toLocaleString()}</strong>{limit > 0 ? `of ${limit.toLocaleString()} submissions` : 'submissions'}</p>
+      {limit > 0 && <progress aria-label="Monthly submission usage" max={limit} value={Math.min(used, limit)} />}
+      {resetText && <p className="product-field-hint">Resets <time dateTime={usage.resetsAt}>{resetText}</time> at 00:00 UTC</p>}
+      {error && <div className="product-actions"><ProductButton styleType="text" onClick={reload}>Refresh usage</ProductButton></div>}
+    </section>
+  );
+}
+
+function PendingCheckout({ workspaceId, returned, onRefresh, onResolved }) {
+  const path = '/billing/checkout/pending';
+  const { data, error, reload } = useProductResource(path, workspaceId);
+  const action = useProductAction();
+  const [discardReference, setDiscardReference] = useState(null);
+  const [notice, setNotice] = useState('');
+  const reference = data?.reference;
+
+  function refresh() {
+    action.clearError();
+    reload();
+    onRefresh();
+  }
+
+  async function resolve(operation, currentReference) {
+    setNotice('');
+    return action.run(async () => {
+      const result = await productApi(path, { method: 'POST', body: { action: operation, reference: currentReference } });
+      if (result.url) {
+        goToStripe(result.url);
+        return;
+      }
+      setNotice(operation === 'discard' ? 'Checkout discarded. You can choose a new plan.' : 'Checkout expired. You can choose a new plan.');
+      reload();
+      onResolved();
+    });
+  }
+
+  return <>
+    <ProductNotice>{notice}</ProductNotice>
+    {returned && error && <>
+      <ProductNotice error={error} />
+      <ProductButton styleType="text" onClick={refresh}>Refresh checkout</ProductButton>
+    </>}
+    {reference && <div className="product-workspace-callout">
+      <div><strong>Pending checkout</strong><p>Continue with your selection or discard it to choose a different plan or add-ons.</p></div>
+      <div className="product-actions">
+        <ProductButton styleType="secondary" disabled={action.busy} onClick={() => void resolve('resume', reference)}>Continue checkout</ProductButton>
+        <ProductButton styleType="text" disabled={action.busy} onClick={() => { action.clearError(); setDiscardReference(reference); }}>Discard checkout</ProductButton>
+      </div>
+    </div>}
+    {!discardReference && action.error && <>
+      <ProductNotice error={action.error} />
+      {action.error.status === 409 && <ProductButton styleType="text" onClick={refresh}>Refresh checkout</ProductButton>}
+    </>}
+    {discardReference && <WorkspaceDialog title="Discard this checkout?"
+      description="This checkout link will expire. You can start a new checkout with a different selection."
+      busy={action.busy} onClose={() => { setDiscardReference(null); action.clearError(); }}>
+      {close => <>
+        <ProductNotice error={action.error} />
+        <div className="product-actions">
+          <ProductButton styleType="secondary" disabled={action.busy} onClick={close} data-initial-focus>Keep checkout</ProductButton>
+          {action.error?.status === 409
+            ? <ProductButton styleType="secondary" onClick={() => { close(); refresh(); }}>Refresh checkout</ProductButton>
+            : <ProductButton styleType="danger" disabled={action.busy} onClick={async () => {
+                if (await resolve('discard', discardReference)) close();
+              }}>Discard checkout</ProductButton>}
+        </div>
+      </>}
+    </WorkspaceDialog>}
+  </>;
+}
+
+function AgencyUpgradeFlow({ workspace, availability, onClose, onRefresh, onPortal, portalBusy, portalError }) {
+  const { data: offer, error: offerError, loading: offerLoading } = availability;
+  const support = useWorkspaceUserJot();
+  const [reviewInterval, setReviewInterval] = useState(null);
+  const [submitted, setSubmitted] = useState(null);
+  const confirmation = useProductAction();
+  const planActive = workspace.plan === 'business';
+
+  useEffect(() => {
+    if (!planActive && !submitted && reviewInterval === null && offer?.state === 'ready') setReviewInterval(offer.interval);
+  }, [offer, planActive, reviewInterval, submitted]);
+
+  const request = useMemo(() => reviewInterval ? { method: 'POST', body: {
+    plan: 'business', interval: reviewInterval, workspace: workspace.id,
+  } } : undefined, [reviewInterval, workspace.id]);
+  const review = useProductResource(request ? '/billing/plan-changes/review' : null, workspace.id, 0, request);
+  const pending = offer?.state === 'pending' ? { status: 'pending', invoiceUrl: offer.invoiceUrl } : null;
+  const outcome = pending ?? (submitted?.status === 'pending' && offer ? { status: 'processing' } : submitted);
+  const unavailable = offer?.state === 'unavailable' && !outcome && !planActive;
+
+  function reviewAgain() {
+    confirmation.clearError();
+    if (offer?.state !== 'ready') {
+      onRefresh();
+    } else if (offer.interval === reviewInterval) {
+      review.reload();
+    } else {
+      setReviewInterval(offer.interval);
+    }
+  }
+
+  function confirm(quote) {
+    if (confirmation.busy || portalBusy || planActive || !review.data || quote !== review.data.quote ||
+        (outcome && outcome.status !== 'processing')) return;
+    void confirmation.run(async () => {
+      try {
+        const result = await productApi('/billing/plan-changes/apply', { method: 'POST', body: { quote, workspace: workspace.id } });
+        setSubmitted(result);
+      } catch (error) {
+        if (!error.status || error.status >= 500) setSubmitted({ status: 'processing' });
+        throw error;
+      } finally {
+        onRefresh();
+      }
+    });
+  }
+
+  return <WorkspacePlanChange estimate={review.data} outcome={outcome} planActive={planActive} addons={addons}
+    loading={!outcome && !planActive && (offerLoading || review.loading || (offer?.state === 'ready' && reviewInterval === null))}
+    busy={confirmation.busy || portalBusy} error={planActive ? null : confirmation.error || portalError || offerError || (unavailable
+      ? { message: 'This subscription is unavailable for an online upgrade. Check billing or contact support.' } : review.error)}
+    onClose={onClose} onReview={reviewAgain} onConfirm={confirm} onRefresh={onRefresh} onPortal={onPortal}
+    onSupport={close => { close(); void support.open({ to: 'messages', compose: { text: 'I need help upgrading my Forms4Web subscription to Agency.' } }); }} />;
+}
+
+export default function BillingPage({ session, onRefresh }) {
+  const { workspace, capabilities } = session;
+  const [params, setParams] = useSearchParams();
+  const [showBillingDetails, setShowBillingDetails] = useState(false);
+  const [invoiceRevision, setInvoiceRevision] = useState(0);
+  const [whiteLabel, setWhiteLabel] = useState(false);
+  const [capacity, setCapacity] = useState({});
+  const action = useProductAction();
+  const portalAction = useProductAction();
+  const billingBusy = action.busy || portalAction.busy;
+  const cycle = params.get('cycle');
+  const selectedPlan = params.get('plan');
+  const checkoutResult = params.get('checkout');
+  const portalReturn = params.get('portal') === 'return';
+  const addOnTarget = params.get('addons');
+  const showAddons = addOnTarget === 'true' || addOnTarget === 'storage';
+  const wantsUpgrade = params.get('upgrade') === 'true' || Boolean(selectedPlan);
+  const canManage = workspace.role === 'owner';
+  const canPay = canManage && Boolean(capabilities?.billing);
+  const showPortal = canPay && workspace.hasBillingAccount;
+  const status = useProductResource(showPortal && workspace.hasSubscription
+    ? '/billing/subscription?workspace=' + encodeURIComponent(workspace.id) : null, workspace.id);
+  const subscription = status.data?.subscription;
+  const interval = ['month', 'monthly'].includes(cycle) || (!cycle && subscription?.interval === 'month') ? 'month' : 'year';
+  const showPlanChange = !showAddons && showPortal && workspace.hasSubscription && ['pro', 'business'].includes(workspace.plan) && params.get('planChange') === 'agency';
+  const showUpgrade = !showAddons && !showPlanChange && wantsUpgrade;
+  const workspaceHasAddons = workspace.whiteLabel || Object.values(workspace.capacityPacks ?? {}).some(quantity => quantity > 0);
+  const planChange = useProductResource(showPortal && workspace.hasSubscription && (showPlanChange ||
+    (workspace.plan === 'pro' && (workspaceHasAddons || subscription?.portalPlanChangesRestricted)))
+    ? '/billing/plan-changes?workspace=' + encodeURIComponent(workspace.id) : null, workspace.id);
+  const agencyChange = planChange.data;
+  const canShowAgencyChange = agencyChange?.state === 'ready' || agencyChange?.state === 'pending';
+  const checkoutPending = checkoutResult === 'success' && !workspace.hasSubscription;
+  const addonsEnabled = new Set([...(capabilities?.capacityCheckout ?? []), ...(capabilities?.whiteLabelCheckout ? ['whiteLabel'] : [])]);
+  const capacityPacks = Object.fromEntries(
+    Object.entries(capacity).filter(([sku]) => addonsEnabled.has(sku)).map(([sku, value]) => [sku, Number(value || 0)]),
+  );
+  const invalidCapacity = Object.values(capacityPacks).some(quantity => !Number.isSafeInteger(quantity) || quantity < 0);
+  const canSetCheckoutAddons = canPay && !workspace.hasSubscription && addonsEnabled.size > 0;
+  const checkoutPrices = useProductResource(canPay && (showUpgrade || (showAddons && canSetCheckoutAddons))
+    ? '/billing/checkout/prices?workspace=' + encodeURIComponent(workspace.id) : null, workspace.id);
+  const addonRates = Object.fromEntries(addons.map(({ sku }) => [sku, checkoutPrices.data?.prices?.[sku]?.[interval]]));
+  const checkoutAddons = addons.flatMap(addon => {
+    const { sku } = addon;
+    const quantity = sku === 'whiteLabel' ? Number(whiteLabel && addonsEnabled.has(sku)) : capacityPacks[sku];
+    return Number.isSafeInteger(quantity) && quantity > 0 ? [{ ...addon, quantity, rate: addonRates[sku] }] : [];
+  });
+  const ownedPacks = Object.entries(workspace.capacityPacks ?? {}).filter(([, quantity]) => quantity > 0);
+
+  function changeParams(update) {
+    const next = new URLSearchParams(params);
+    update(next);
+    setParams(next, { replace: true });
+  }
+
+  function showPlans() {
+    action.clearError();
+    portalAction.clearError();
+    changeParams(next => { next.delete('addons'); next.delete('planChange'); next.set('upgrade', 'true'); next.delete('feature'); });
+  }
+
+  function closeAddons() {
+    changeParams(next => next.delete('addons'));
+  }
+
+  function continueToPlans() {
+    changeParams(next => { next.delete('addons'); next.set('upgrade', 'true'); });
+  }
+
+  function setBillingCycle(cycle) {
+    changeParams(next => next.set('cycle', cycle));
+  }
+
+  function closePlans() {
+    action.clearError();
+    portalAction.clearError();
+    changeParams(next => { next.delete('upgrade'); next.delete('feature'); next.delete('plan'); });
+  }
+
+  function openAgencyChange() {
+    portalAction.clearError();
+    changeParams(next => { next.delete('addons'); next.set('planChange', 'agency'); });
+  }
+
+  function closeAgencyChange() {
+    portalAction.clearError();
+    changeParams(next => next.delete('planChange'));
+  }
+
+  function openPortal() {
+    void portalAction.run(async () => {
+      const { url } = await productApi('/billing/portal', { method: 'POST' });
+      goToStripe(url);
+    });
+  }
+
+  function startCheckout(plan, expectedPrice) {
+    void action.run(async () => {
+      try {
+        const { url } = await productApi('/billing/checkout', { method: 'POST',
+          body: { plan, interval, workspace: workspace.id, expectedPrice, whiteLabel: addonsEnabled.has('whiteLabel') && whiteLabel, capacityPacks },
+        });
+        goToStripe(url);
+      } catch (error) {
+        if (error.status === 409) checkoutPrices.reload();
+        throw error;
+      }
+    });
+  }
+
+  function refreshBilling() {
+    onRefresh();
+    status.reload();
+    planChange.reload();
+    setInvoiceRevision(revision => revision + 1);
+  }
+
+  return (
+    <>
+      <ProductSectionHeader title="Billing & usage">Manage the plan and submission allowance for {workspace.name}.</ProductSectionHeader>
+      <ProductNotice error={showUpgrade ? null : action.error}>{checkoutPending ? 'Checkout returned. Your plan will update once payment is confirmed.' : null}</ProductNotice>
+      {portalReturn && showPortal && <p className="product-inline-note" role="status">Billing changes may take a moment to appear after you return from Stripe.</p>}
+      {checkoutResult === 'cancelled' && <p className="product-inline-note" role="status">You returned from checkout without completing it.</p>}
+      <div className="product-billing-overview">
+        <section className="product-panel">
+          <div className="product-panel-heading">
+            <div><h2>Current subscription</h2><p>{workspace.hasSubscription ? 'Manage payments and invoices in the billing portal.' : 'Subscription for this workspace'}</p></div>
+            <span className="product-icon-tile" data-color="gold"><CreditCard size={21} aria-hidden="true" /></span>
+          </div>
+          <CurrentSubscription subscription={subscription} workspacePlan={workspace.plan} loading={status.loading}>
+            <div className="product-actions">
+              <ProductButton onClick={showPlans}>{canManage && !workspace.hasSubscription ? 'Upgrade plan' : 'Compare plans'}</ProductButton>
+              {canShowAgencyChange && <ProductButton styleType="secondary" disabled={billingBusy} onClick={openAgencyChange}>
+                {agencyChange.state === 'pending' ? 'Resume Agency upgrade' : 'Review Agency upgrade'}
+              </ProductButton>}
+              <ProductButton styleType="secondary" onClick={() => changeParams(next => next.set('addons', 'true'))}><Plus size={16} aria-hidden="true" /> Add-ons</ProductButton>
+              {showPortal && <ProductButton styleType="secondary" onClick={() => setShowBillingDetails(true)}>Billing information</ProductButton>}
+              {showPortal && <ProductButton styleType="secondary" disabled={billingBusy} onClick={openPortal}>
+                {workspace.hasSubscription ? 'Manage subscription' : 'Billing portal'}
+              </ProductButton>}
+              {canPay && (checkoutPending || (showPortal && (workspace.hasSubscription || portalReturn))) &&
+                <ProductButton styleType="secondary" disabled={billingBusy || status.loading} onClick={refreshBilling}>Refresh billing</ProductButton>}
+            </div>
+          </CurrentSubscription>
+          {showPortal && portalAction.error && <ProductNotice error={portalAction.error} />}
+          {showPortal && (portalAction.error || subscription?.portalPlanChangesRestricted) &&
+            <SubscriptionPlanSupport portalUnavailable={Boolean(portalAction.error)} otherChanges={canShowAgencyChange} />}
+          {status.error && <ProductNotice error={status.error} />}
+          {showPortal && !workspace.hasSubscription && <PendingCheckout workspaceId={workspace.id} returned={checkoutResult === 'cancelled'}
+            onRefresh={onRefresh} onResolved={() => {
+              if (checkoutResult === 'cancelled') changeParams(next => next.delete('checkout'));
+            }} />}
+          {workspace.whiteLabel && <p className="product-inline-note">Email branding removal is active.</p>}
+          {ownedPacks.length > 0 && <ul className="product-upgrade-benefits" aria-label="Active capacity add-ons">{ownedPacks.map(([sku, quantity]) => {
+            const addon = addons.find(item => item.sku === sku);
+            return addon && <li key={sku}>{addon.label} × {quantity.toLocaleString()}</li>;
+          })}</ul>}
+        </section>
+        <UsageCard workspace={workspace} />
+      </div>
+      {showPortal && <InvoiceHistory key={invoiceRevision} />}
+      {showPortal && showBillingDetails && <WorkspaceBillingDetails key={workspace.id} workspaceId={workspace.id} onClose={() => setShowBillingDetails(false)} />}
+      <section className="product-panel product-billing-dpa">
+        <div><h2>Data processing agreement</h2><p>{capabilities?.dpaDated ? 'Download a copy dated with today’s UTC date.' : capabilities?.dpaDownload
+          ? 'Download the approved agreement for your records.' : 'Review our processing practices and request the agreement for your organization.'}</p></div>
+        <div className="product-actions">
+          {capabilities?.dpaDownload
+            ? <a className="product-button product-button-secondary" href="/api/billing/dpa"><FileDown size={17} aria-hidden="true" /> Download DPA</a>
+            : <ProductButton styleType="secondary" onClick={downloadProcessingOverview}><FileDown size={17} aria-hidden="true" /> Download overview</ProductButton>}
+          <ProductLink to="/dpa" styleType="text">View data processing details</ProductLink>
+        </div>
+      </section>
+      {showAddons && (workspace.hasSubscription
+        ? <SubscriptionAddonsDialog canPay={canPay} canManage={canManage} onClose={closeAddons} target={addOnTarget}
+            onPortal={openPortal}
+            onUpdate={refreshBilling} />
+        : <CheckoutAddonsDialog canManage={canManage} canEdit={canSetCheckoutAddons} interval={interval} onInterval={setBillingCycle}
+            prices={checkoutPrices} rates={addonRates} whiteLabel={whiteLabel} onWhiteLabel={setWhiteLabel}
+            capacity={capacity} onCapacity={setCapacity} enabled={addonsEnabled} invalidCapacity={invalidCapacity}
+            onClose={closeAddons} onContinue={continueToPlans} target={addOnTarget} returnToPlans={wantsUpgrade && canSetCheckoutAddons} />)}
+      {showUpgrade && (
+        <UpgradePlansDialog workspace={workspace} feature={params.get('feature')} interval={interval}
+          onInterval={setBillingCycle}
+          selectedPlan={selectedPlan} canPay={canPay} busy={billingBusy} error={action.error}
+          portalPlanChangesRestricted={subscription?.portalPlanChangesRestricted} portalError={portalAction.error}
+          onCheckout={startCheckout} onPortal={openPortal} onClose={closePlans} invalidCapacity={invalidCapacity}
+          checkoutPrices={checkoutPrices} selectedAddons={checkoutAddons}
+          agencyChange={agencyChange} onAgencyChange={openAgencyChange}
+          checkoutAddons={canSetCheckoutAddons && <CheckoutAddonSummary selected={checkoutAddons} prices={checkoutPrices} interval={interval}
+            busy={billingBusy} onEdit={() => changeParams(next => next.set('addons', 'true'))} />} />
+      )}
+      {showPlanChange && <AgencyUpgradeFlow key={workspace.id} workspace={workspace} availability={planChange}
+        onClose={closeAgencyChange} onRefresh={refreshBilling} onPortal={openPortal} portalBusy={portalAction.busy} portalError={portalAction.error} />}
+    </>
+  );
+}

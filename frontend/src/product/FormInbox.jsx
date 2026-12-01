@@ -1,0 +1,857 @@
+import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Columns3, Download, Eye, GripVertical, Inbox, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import ProviderLink from '../ProviderLink.jsx';
+import { productApi, useProductAction, useProductResource } from './api';
+import { ProductButton, ProductConfirm, ProductEmpty, ProductLink, ProductLoading, ProductNotice, useProductDate } from './components';
+import WorkspaceDialog from './WorkspaceDialog';
+import { FilePreview } from './WorkspaceFiles';
+import { UpgradeFeatureButton } from './WorkspaceUpgrade';
+import './form-inbox.css';
+
+const folders = [
+  { id: 'inbox', label: 'Inbox', icon: Inbox },
+  { id: 'spam', label: 'Spam', icon: ShieldAlert },
+];
+const deliveryLabels = {
+  delivered: 'Delivered',
+  sent: 'Delivered',
+  pending: 'Pending',
+  queued: 'Queued',
+  failed: 'Delivery failed',
+  partial: 'Some addresses rejected',
+  canceled: 'Delivery canceled',
+  captured: 'Local outbox',
+  outbox: 'Local outbox',
+  skipped: 'Email skipped',
+  quarantined: 'Quarantined',
+  restored: 'Restored',
+};
+const destinations = { 'submission-email': 'Notification email', autoresponse: 'Automatic reply', webhook: 'Webhook', 'google-sheets': 'Google Sheets' };
+const deliveryPhases = { sending: 'Sending', retrying: 'Retry scheduled', finalizing: 'Finalizing' };
+const unfinishedDelivery = new Set(['queued', 'pending']);
+const historyOptions = ['7', '30', '90', '365'];
+const deliveryOptions = ['queued', 'delivered', 'failed', 'canceled', 'quarantined', 'restored'];
+const submittedColumn = { id: 'meta:created_at', label: 'Submitted' };
+const deliveryColumn = { id: 'meta:delivery_status', label: 'Delivery status' };
+const detailsColumn = 'row:details';
+const minimumColumnWidth = 64;
+const maximumColumnWidth = 1600;
+const cellOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function fieldText(value) {
+  if (value === null || value === undefined) return '';
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+
+function inboxColumns(items) {
+  const names = new Set(items.flatMap(item => Object.keys(item.fields ?? {})));
+  const sorted = [];
+  for (const key of ['name', 'email', 'subject', 'message']) if (names.delete(key)) sorted.push(key);
+  return sorted.concat([...names].sort((a, b) => a.localeCompare(b)));
+}
+
+function SubmissionSource({ metadata }) {
+  const details = [
+    ['Page address', metadata.site_url],
+    ['IP address', metadata.ip_address],
+    ['User agent', metadata.user_agent],
+  ].filter(([, value]) => value);
+  return <section className="inbox-detail-source" aria-label="Submission source">
+    <h3>Submission source</h3>
+    <dl>{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  </section>;
+}
+
+function deliveryRefresh(result, error) {
+  if (result?.pending) return result.deliveries.some(job => job.phase && job.phase !== 'finalizing') ? 2_000 : 10_000;
+  if (error && (!error.status || error.status === 429 || error.status >= 500)) return 10_000;
+  return 0;
+}
+
+function SubmissionDeliveries({ submission, resource, inSpam }) {
+  const productDate = useProductDate();
+  const emailStatus = resource.data?.deliveryStatus ?? submission.deliveryStatus;
+  const jobs = resource.data?.deliveries ?? submission.deliveries ?? [];
+  const showEmail = !inSpam && emailStatus && emailStatus !== 'restored' && !jobs.some(job => job.kind === 'submission-email');
+  const items = showEmail ? [{ id: 'email', kind: 'submission-email', status: emailStatus }, ...jobs] : jobs;
+  if (!items.length && !resource.error && !resource.loading) return null;
+
+  return <section className="inbox-detail-deliveries" aria-label="Delivery status">
+    <h3>Delivery status</h3>
+    <div aria-live="polite">
+      {resource.data?.pending && <p className="product-field-hint">Updates automatically while delivery is in progress.</p>}
+      {items.length > 0 && <ul>
+        {items.map(({ id, kind, name, status, phase, attempts, retryAt }) => {
+          const label = deliveryPhases[phase] || (status === 'skipped' ? 'Skipped' : deliveryLabels[status] || status);
+          return <li key={id}>
+            <div><strong>{name || destinations[kind] || kind}</strong>
+              {retryAt && <small>Next attempt <time dateTime={retryAt}>{productDate(retryAt)}</time></small>}
+            </div>
+            <div className="inbox-delivery-result">
+              <span className="product-pill" data-state={status === 'delivered' ? 'good' : status === 'failed' || status === 'partial' ? 'bad' : undefined}>{label}</span>
+              {attempts > 0 && <small>{attempts.toLocaleString()} {attempts === 1 ? 'attempt' : 'attempts'}</small>}
+            </div>
+          </li>;
+        })}
+      </ul>}
+    </div>
+    {resource.loading && <ProductLoading label="Checking delivery status…" />}
+    <ProductNotice error={resource.error} />
+    {resource.error && <ProductButton styleType="secondary" onClick={resource.reload}>Retry status check</ProductButton>}
+  </section>;
+}
+
+function SubmissionDialog({ form, id, workspaceId, canManage, onClose, onChanged, onDeliverySettled }) {
+  const productDate = useProductDate();
+  const [preview, setPreview] = useState(null);
+  const base = `/forms/${form.id}/submissions/${encodeURIComponent(id)}`;
+  const resource = useProductResource(base, workspaceId);
+  const detail = resource.data?.submission;
+  const status = useProductResource(detail ? `${base}/delivery` : null, workspaceId, deliveryRefresh);
+  const action = useProductAction();
+  const accessLost = [401, 403, 404, 409].includes(status.error?.status);
+  const submission = accessLost ? undefined : detail;
+  const inSpam = Boolean(status.data ? status.data.spamAt : submission?.spamAt);
+  const availableUntil = status.data?.availableUntil === undefined ? submission?.availableUntil : status.data.availableUntil;
+  const emailStatus = status.data?.deliveryStatus ?? submission?.deliveryStatus;
+  const delivery = deliveryLabels[emailStatus] || 'Received';
+  const initialPending = unfinishedDelivery.has(detail?.deliveryStatus) ||
+    detail?.deliveries?.some(job => unfinishedDelivery.has(job.status));
+  const settled = useRef(false);
+
+  useEffect(() => {
+    if (settled.current || !status.data || status.data.pending || !detail) return;
+    if (initialPending || status.data.deliveryStatus !== detail.deliveryStatus) {
+      settled.current = true;
+      onDeliverySettled();
+    }
+  }, [detail, initialPending, onDeliverySettled, status.data]);
+
+  function remove() {
+    return action.run(async () => {
+      await productApi(base, { method: 'DELETE' });
+      onChanged('Submission deleted.');
+    });
+  }
+
+  function move() {
+    void action.run(async () => {
+      const result = await productApi(base, { method: 'PATCH', body: { folder: inSpam ? 'inbox' : 'spam' } });
+      if (inSpam && result.inDashboardHistory === false) {
+        onChanged('Submission restored. It is outside your dashboard history.');
+      } else {
+        onChanged(inSpam ? 'Submission moved to the inbox.' : 'Submission moved to spam.');
+      }
+    });
+  }
+
+  return <>
+    <WorkspaceDialog title="Submission details" wide busy={action.busy} onClose={onClose}>
+      {() => <>
+        {resource.loading && <ProductLoading label="Loading submission…" />}
+        <ProductNotice error={resource.error || action.error || (accessLost && status.error)} />
+        {submission && (
+          <div className="inbox-detail">
+            <div className="product-panel-heading">
+              <p><time dateTime={submission.createdAt}>{productDate(submission.createdAt)}</time></p>
+              <span className="product-pill" data-state={inSpam || emailStatus === 'failed' ? 'bad' : 'neutral'}>{inSpam ? 'Spam' : delivery}</span>
+            </div>
+            {availableUntil !== undefined && <p className="product-field-hint">{availableUntil
+              ? <>{inSpam ? 'Visible in Spam until' : 'Storage expires'} <time dateTime={availableUntil}>{productDate(availableUntil)}</time></>
+              : 'No scheduled storage expiration.'}</p>}
+            {inSpam && submission.spamReason && <p className="product-inline-note">{submission.spamReason}</p>}
+            <dl>
+              {Object.entries(submission.fields || {}).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{fieldText(value) || '—'}</dd></div>)}
+            </dl>
+            {submission.metadata && <SubmissionSource metadata={submission.metadata} />}
+            {Boolean(submission.attachments?.length) && (
+              <div className="product-attachments">
+                <h3>Attachments</h3>
+                <ul>{submission.attachments.map(file => <li key={file.id} className="inbox-attachment-row">
+                  <span>
+                    <a href={`/api${base}/attachments/${encodeURIComponent(file.id)}`} download>{file.name || 'Download file'}</a>
+                    {typeof file.size === 'number' && <small>{Math.ceil(file.size / 1000).toLocaleString()} KB</small>}
+                  </span>
+                  <ProductButton styleType="secondary" aria-haspopup="dialog" aria-label={`Preview ${file.name || 'attachment'}`} onClick={() => setPreview(file)}>
+                    <Eye size={16} aria-hidden="true" /> Preview
+                  </ProductButton>
+                </li>)}</ul>
+              </div>
+            )}
+            <SubmissionDeliveries submission={submission} resource={status} inSpam={inSpam} />
+            {canManage && <div className="product-actions">
+              <ProductButton styleType="secondary" disabled={action.busy} onClick={move}>
+                {inSpam ? <Inbox size={16} aria-hidden="true" /> : <ShieldAlert size={16} aria-hidden="true" />}
+                {inSpam ? 'Move to inbox' : 'Mark as spam'}
+              </ProductButton>
+              <ProductConfirm title="Delete this submission?" description="Permanently remove this entry and its attachments." confirmText="Delete submission" onConfirm={remove} error={action.error} busy={action.busy} />
+            </div>}
+          </div>
+        )}
+      </>}
+    </WorkspaceDialog>
+    {submission && preview && <FilePreview key={preview.id} file={preview} workspaceId={workspaceId} fromSubmission onClose={() => setPreview(null)} />}
+  </>;
+}
+
+function ColumnPicker({ available, visible, onChange, onMove, onOpen, catalog }) {
+  const picker = useRef(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    function dismiss(event) {
+      const element = picker.current;
+      if (element && !element.contains(event.target)) element.open = false;
+    }
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [open]);
+
+  return (
+    <details className="inbox-column-picker" ref={picker}
+      onToggle={event => { setOpen(event.currentTarget.open); if (event.currentTarget.open) onOpen(); }}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || !picker.current.open) return;
+        event.preventDefault();
+        picker.current.open = false;
+        picker.current.querySelector('summary').focus();
+      }}>
+      <summary className="product-button product-button-secondary"><Columns3 size={16} aria-hidden="true" /> Columns</summary>
+      <fieldset>
+        <legend>Visible columns</legend>
+        {available.map(({ id, label }) => {
+          const position = visible.indexOf(id);
+          return <div className="inbox-column-option" key={id}>
+            <label><input type="checkbox" checked={position !== -1} onChange={event => {
+              onChange(event.target.checked ? [...visible, id] : visible.filter(key => key !== id));
+            }} /> <span>{label}</span></label>
+            {position !== -1 && visible.length > 1 && <div className="inbox-column-moves">
+              <button type="button" aria-label={`Move ${label} earlier`} aria-disabled={position === 0}
+                onClick={() => { if (position > 0) onMove(id, visible[position - 1]); }}><ArrowUp size={14} aria-hidden="true" /></button>
+              <button type="button" aria-label={`Move ${label} later`} aria-disabled={position === visible.length - 1}
+                onClick={() => { if (position < visible.length - 1) onMove(id, visible[position + 1]); }}><ArrowDown size={14} aria-hidden="true" /></button>
+            </div>}
+          </div>;
+        })}
+        {catalog.loading && <ProductLoading label="Finding available fields…" />}
+        {catalog.error && <button type="button" onClick={catalog.reload}>Retry loading fields</button>}
+        <div className="inbox-column-actions">
+          <button type="button" onClick={() => onChange('all')}>Show all</button>
+          <button type="button" onClick={() => onChange(null)}>Reset columns</button>
+        </div>
+      </fieldset>
+    </details>
+  );
+}
+
+function signInForExport() {
+  window.location.reload();
+}
+
+function SubmissionCsvForm({ form, folder, columns, className, label, children }) {
+  const downloadFrame = `submission-export-${useId()}`;
+  const [downloadError, setDownloadError] = useState(null);
+
+  function readDownloadError(event) {
+    const result = event.currentTarget.contentDocument?.querySelector('[data-export-error]');
+    if (result) setDownloadError({ message: result.textContent, status: Number(result.dataset.exportError) });
+  }
+
+  return (
+    <form className={className} aria-label={label} action={`/api/forms/${form.id}/submissions.csv?response=frame`}
+      method="post" target={downloadFrame} onSubmit={() => setDownloadError(null)}>
+      <input type="hidden" name="folder" value={folder} />
+      {columns ? <input type="hidden" name="columns" value={JSON.stringify(columns)} /> : <input type="hidden" name="mode" value="all" />}
+      {children(downloadError)}
+      <iframe hidden name={downloadFrame} title="CSV download result" onLoad={readDownloadError} />
+    </form>
+  );
+}
+
+function SubmissionExport({ form, folder, onClose }) {
+  const { data, loading, error, reload } = useProductResource(`/forms/${form.id}/submissions/export-fields?folder=${folder}`);
+  const [chosen, setChosen] = useState(null);
+  const columns = data?.columns || [];
+  const selected = chosen ?? new Set(columns.filter(column => column.selected).map(column => column.id));
+  const selectedIds = columns.filter(column => selected.has(column.id)).map(column => column.id);
+
+  function toggle(id, checked) {
+    const next = new Set(selected);
+    if (checked) next.add(id);
+    else next.delete(id);
+    setChosen(next);
+  }
+
+  return (
+    <WorkspaceDialog title="Export submissions" description={`Download the available ${folder} history as a CSV.`} onClose={onClose}>
+      {close => (
+        <>
+          {loading && <ProductLoading label="Loading export fields…" />}
+          {error && <>
+            <ProductNotice error={error} />
+            <ProductButton styleType="secondary" onClick={error.status === 401 ? signInForExport : reload}>{error.status === 401 ? 'Sign in' : 'Try again'}</ProductButton>
+          </>}
+          {data && (
+            <SubmissionCsvForm form={form} folder={folder} columns={selectedIds}>
+              {downloadError => <>
+                <fieldset className="inbox-export-fields">
+                  <legend>Select fields to export</legend>
+                  <div className="inbox-export-options">
+                    {columns.map(({ id, label }) => (
+                      <label key={id}>
+                        <input type="checkbox" checked={selected.has(id)} onChange={event => toggle(id, event.target.checked)} />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                <p className="inbox-export-count" role="status">{selectedIds.length} of {columns.length} fields selected</p>
+                <ProductNotice error={downloadError} />
+                <div className="product-actions">
+                  <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
+                  {downloadError?.status === 401
+                    ? <ProductButton onClick={signInForExport}>Sign in</ProductButton>
+                    : <ProductButton type="submit" disabled={!selectedIds.length}><Download size={16} aria-hidden="true" /> Export CSV</ProductButton>}
+                </div>
+              </>}
+            </SubmissionCsvForm>
+          )}
+        </>
+      )}
+    </WorkspaceDialog>
+  );
+}
+
+function ColumnResizer({ label, onResize }) {
+  const handle = useRef(null);
+  const drag = useRef(null);
+  const [width, setWidth] = useState(minimumColumnWidth);
+
+  useLayoutEffect(() => {
+    const header = handle.current.parentElement;
+    function measure() { setWidth(Math.round(header.getBoundingClientRect().width)); }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
+  function finish(event) {
+    if (drag.current?.pointer === event.pointerId) drag.current = null;
+  }
+
+  function resize(next, startWidth) {
+    const limited = Math.min(Math.max(startWidth, maximumColumnWidth), Math.max(minimumColumnWidth, next));
+    onResize(limited);
+  }
+
+  function move(event) {
+    const current = drag.current;
+    if (current?.pointer !== event.pointerId || current.x === event.clientX) return;
+    const next = current.width + Math.round((event.clientX - current.startX) * current.direction);
+    current.x = event.clientX;
+    resize(next, current.width);
+  }
+
+  return <span className="inbox-column-resizer" ref={handle} role="separator" tabIndex={0}
+    aria-orientation="vertical" aria-label={`Resize ${label} column`} title={`Resize ${label} column`}
+    aria-description="Use the Left and Right Arrow keys to adjust the width."
+    aria-valuemin={Math.min(minimumColumnWidth, width)} aria-valuemax={Math.max(maximumColumnWidth, width)}
+    aria-valuenow={width} aria-valuetext={`${width} pixels`}
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      const divider = event.currentTarget;
+      divider.focus({ preventScroll: true });
+      divider.setPointerCapture(event.pointerId);
+      drag.current = {
+        pointer: event.pointerId, startX: event.clientX, x: event.clientX,
+        direction: getComputedStyle(divider).direction === 'rtl' ? -1 : 1,
+        width: Math.round(divider.parentElement.getBoundingClientRect().width),
+      };
+    }}
+    onPointerMove={move} onPointerUp={event => { move(event); finish(event); }}
+    onPointerCancel={finish} onLostPointerCapture={finish}
+    onKeyDown={event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const divider = event.currentTarget;
+      const current = Math.round(divider.parentElement.getBoundingClientRect().width);
+      const step = event.shiftKey ? 48 : 16;
+      const direction = getComputedStyle(divider).direction === 'rtl' ? -1 : 1;
+      resize(current + step * direction * (event.key === 'ArrowRight' ? 1 : -1), current);
+    }} />;
+}
+
+function tableCellText(item, { id, label }, date) {
+  if (id === submittedColumn.id) return date;
+  if (id === deliveryColumn.id) return deliveryLabels[item.deliveryStatus] || 'Received';
+  return Object.hasOwn(item.fields ?? {}, label) ? fieldText(item.fields[label]) : '';
+}
+
+function matchingCells(rows, columns, query) {
+  if (!query) return [];
+  const matches = [];
+  rows.forEach((row, rowIndex) => row.cells.forEach((text, columnIndex) => {
+    if (text.normalize('NFKC').toLowerCase().includes(query)) {
+      matches.push({ key: `${row.id}:${columns[columnIndex].id}`, rowIndex, columnIndex });
+    }
+  }));
+  return matches;
+}
+
+function revealTableCell(region, header, cell) {
+  const area = region.getBoundingClientRect();
+  const item = cell.getBoundingClientRect();
+  const top = area.top + region.clientTop + header.getBoundingClientRect().height;
+  const bottom = area.top + region.clientTop + region.clientHeight;
+  const left = area.left + region.clientLeft;
+  const right = left + region.clientWidth;
+  const dx = item.left < left || item.width > region.clientWidth ? item.left - left : Math.max(0, item.right - right);
+  const dy = item.top < top || item.height > bottom - top ? item.top - top : Math.max(0, item.bottom - bottom);
+  if (dx || dy) region.scrollBy({ left: dx, top: dy });
+}
+
+function SubmissionTable({ items, columns, widths, sort, onSort, onResize, onMove, onSelect }) {
+  const productDate = useProductDate();
+  const table = useRef(null);
+  const region = useRef(null);
+  const dragging = useRef(null);
+  const findButton = useRef(null);
+  const findInput = useRef(null);
+  const findOrigin = useRef(null);
+  const sortedHeader = useRef(null);
+  const findStatus = useId();
+  const [dropTarget, setDropTarget] = useState(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [findCurrent, setFindCurrent] = useState(null);
+  const canReorder = columns.length > 1;
+  const columnIds = [...columns.map(column => column.id), detailsColumn];
+  const columnSizes = widths ? columnIds.map(id => widths[id] ?? 160) : null;
+  const sortIndex = columns.findIndex(column => column.id === sort?.id);
+  const sortColumn = columns[sortIndex];
+  const rows = useMemo(() => {
+    const entries = items.map(item => {
+      const date = productDate(item.createdAt);
+      return { ...item, date, cells: columns.map(column => tableCellText(item, column, date)) };
+    });
+    if (sortIndex < 0) return entries;
+    const sortByDate = sort.id === submittedColumn.id;
+    const sortValue = row => sortByDate ? row.createdAt : row.cells[sortIndex];
+    return entries.sort((leftRow, rightRow) => {
+      const left = sortValue(leftRow);
+      const right = sortValue(rightRow);
+      if (left === '' || right === '') return Number(left === '') - Number(right === '');
+      const comparison = sortByDate ? left.localeCompare(right) : cellOrder.compare(left, right);
+      return sort.direction === 'descending' ? -comparison : comparison;
+    });
+  }, [items, columns, productDate, sort, sortIndex]);
+  const findTerm = findText.trim().normalize('NFKC').toLowerCase();
+  const matches = useMemo(() => matchingCells(rows, columns, findTerm), [rows, columns, findTerm]);
+  const matchKeys = useMemo(() => new Set(matches.map(match => match.key)), [matches]);
+  const activeIndex = matches.findIndex(match => match.key === findCurrent);
+  const activeMatch = matches[activeIndex];
+  const matchCount = matches.length ? `${matches.length.toLocaleString()} ${matches.length === 1 ? 'result' : 'results'}` : 'No results';
+  const findResult = activeMatch ? `${(activeIndex + 1).toLocaleString()} of ${matchCount}` : matchCount;
+
+  useLayoutEffect(() => {
+    if (findOpen) {
+      findInput.current?.focus({ preventScroll: true });
+    } else if (findOrigin.current) {
+      const origin = findOrigin.current;
+      findOrigin.current = null;
+      (origin.isConnected ? origin : findButton.current)?.focus({ preventScroll: true });
+    }
+  }, [findOpen]);
+
+  useLayoutEffect(() => {
+    if (!activeMatch || !findOpen) return;
+    const { rowIndex, columnIndex } = activeMatch;
+    const cell = table.current?.tBodies[0]?.rows[rowIndex]?.cells[columnIndex];
+    if (cell) revealTableCell(region.current, table.current.tHead, cell);
+  }, [activeMatch, findOpen]);
+
+  function openFind(origin) {
+    if (findOpen) {
+      findInput.current?.focus({ preventScroll: true });
+      return;
+    }
+    findOrigin.current = origin;
+    setFindOpen(true);
+  }
+
+  function closeFind() {
+    setFindText('');
+    setFindCurrent(null);
+    setFindOpen(false);
+  }
+
+  function moveFind(step) {
+    if (!matches.length) return;
+    const next = activeIndex === -1 ? (step > 0 ? 0 : matches.length - 1) : (activeIndex + step + matches.length) % matches.length;
+    setFindCurrent(matches[next].key);
+  }
+
+  function findKeys(event) {
+    if ((findOpen || columns.length > 0) && event.key.toLowerCase() === 'f' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      openFind(event.target);
+    } else if (event.key === 'Escape' && findOpen) {
+      event.preventDefault();
+      closeFind();
+    }
+  }
+
+  function changeWidth(id, width) {
+    const baseline = widths ?? Object.fromEntries(columnIds.map((key, index) => [
+      key, Math.round(table.current.tHead.rows[0].cells[index].getBoundingClientRect().width),
+    ]));
+    onResize(id, width, baseline);
+  }
+
+  function endDrag() {
+    dragging.current = null;
+    setDropTarget(null);
+  }
+
+  return (
+    <div className="inbox-table-section" onKeyDown={findKeys}>
+      {(sortColumn || (!findOpen && columns.length > 0)) && <div className="inbox-table-actions">
+        {sortColumn && <div className="inbox-page-sort">
+          <p role="status">Page sorted by {sortColumn.label}, {sort.direction}.</p>
+          <ProductButton styleType="text" onClick={() => { sortedHeader.current?.focus(); onSort(null); }}>Clear page sort</ProductButton>
+        </div>}
+        {!findOpen && columns.length > 0 && <ProductButton ref={findButton} className="inbox-find-toggle" styleType="text" aria-keyshortcuts="Meta+F Control+F"
+          onClick={event => openFind(event.currentTarget)}><Search size={16} aria-hidden="true" /> Find in table</ProductButton>}
+      </div>}
+      {findOpen && <form className="inbox-table-find" role="search" aria-label="Find in submission table"
+        onSubmit={event => { event.preventDefault(); moveFind(1); }}>
+        <label className="product-search"><Search size={17} aria-hidden="true" /><input ref={findInput} type="search" aria-label="Find in table"
+          aria-describedby={findStatus} value={findText} maxLength={120} placeholder="Find in visible cells" autoComplete="off"
+          onChange={event => { setFindText(event.target.value); setFindCurrent(null); }}
+          onKeyDown={event => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); moveFind(-1); } }} /></label>
+        <p id={findStatus} role="status">{findTerm && findResult}</p>
+        <div className="inbox-table-find-actions">
+          <ProductButton styleType="secondary" aria-label="Previous result" disabled={!matches.length} onClick={() => moveFind(-1)}><ArrowUp size={16} aria-hidden="true" /></ProductButton>
+          <ProductButton styleType="secondary" aria-label="Next result" disabled={!matches.length} onClick={() => moveFind(1)}><ArrowDown size={16} aria-hidden="true" /></ProductButton>
+          <ProductButton styleType="text" aria-label="Close table find" onClick={closeFind}><X size={18} aria-hidden="true" /></ProductButton>
+        </div>
+      </form>}
+      <div className="inbox-table-wrap" ref={region} role="region" aria-label="Submission table" tabIndex={0} data-find-active={findOpen || undefined}>
+        <table className="inbox-table" ref={table} data-sized={widths ? '' : undefined}
+          style={columnSizes ? { width: columnSizes.reduce((total, size) => total + size, 0) } : undefined}>
+          {columnSizes && <colgroup>{columnIds.map((id, index) => <col key={id} style={{ width: columnSizes[index] }} />)}</colgroup>}
+          <thead><tr>
+            {columns.map(({ id, label }) => {
+              const direction = sort?.id === id ? sort.direction : undefined;
+              const SortIcon = direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown;
+              return <th scope="col" aria-label={label} aria-sort={direction} className="inbox-column-name" key={id}
+                data-column-drop={dropTarget === id || undefined}
+                onDragOver={event => {
+                  if (!dragging.current) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  setDropTarget(dragging.current === id ? null : id);
+                }}
+                onDrop={event => {
+                  if (!dragging.current) return;
+                  event.preventDefault();
+                  onMove(dragging.current, id);
+                  endDrag();
+                }}>
+                <span className="inbox-column-heading" draggable={canReorder} onDragStart={event => {
+                  if (!canReorder) return;
+                  dragging.current = id;
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('application/x-forms4web-column', 'column');
+                }} onDragEnd={endDrag}>
+                  {canReorder && <GripVertical className="inbox-column-grip" size={13} aria-hidden="true" />}
+                  <button ref={direction ? sortedHeader : undefined} type="button" className="inbox-column-sort" aria-label={`Sort this page by ${label}`}
+                    onClick={() => onSort({ id, direction: direction === 'ascending' ? 'descending' : 'ascending' })}>
+                    <span>{label}</span><SortIcon size={14} aria-hidden="true" />
+                  </button>
+                </span>
+                <ColumnResizer label={label} onResize={width => changeWidth(id, width)} />
+              </th>;
+            })}
+            <th scope="col" className="inbox-open-column">Details</th>
+          </tr></thead>
+          <tbody>{rows.map(({ id: submissionId, createdAt, date, cells, deliveryStatus }) => {
+            return <tr key={submissionId}>
+              {columns.map(({ id }, index) => {
+                const key = `${submissionId}:${id}`;
+                const selected = activeMatch?.key === key;
+                const appearance = { 'aria-current': selected || undefined, 'data-find-match': selected ? 'current' : matchKeys.has(key) || undefined };
+                const value = cells[index];
+                if (id === submittedColumn.id) return <td key={id} {...appearance} className="inbox-datetime"><button type="button" onClick={() => onSelect(submissionId)}><time dateTime={createdAt}>{date}</time></button></td>;
+                if (id === deliveryColumn.id) return <td key={id} {...appearance}><span className="product-pill" data-state={deliveryStatus === 'failed' || deliveryStatus === 'quarantined' ? 'bad' : 'neutral'}>{value}</span></td>;
+                return <td key={id} {...appearance} title={value.length > 45 ? value.slice(0, 200) : undefined}><span className="inbox-truncate">{value || '—'}</span></td>;
+              })}
+              <td className="inbox-open-column"><button type="button" className="inbox-open-entry" aria-label={`Open submission from ${date}`} onClick={() => onSelect(submissionId)}>
+                <ArrowUpRight size={16} aria-hidden="true" />
+              </button></td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export default function FormInbox({ form, session, onChanged }) {
+  const [params, setParams] = useSearchParams();
+  const folder = params.get('folder') === 'spam' ? 'spam' : 'inbox';
+  const active = params.get('submission');
+  const [search, setSearch] = useState(null);
+  const [columnPreferences, setColumnPreferences] = useState({});
+  const [fieldFolders, setFieldFolders] = useState({});
+  const [notice, setNotice] = useState('');
+  const [showExport, setShowExport] = useState(false);
+  const currentSearch = search?.folder === folder ? search : null;
+  const draft = currentSearch?.draft ?? '';
+  const term = currentSearch?.term ?? '';
+  const searchField = currentSearch?.field ?? '';
+  const number = Number(params.get('offset'));
+  const folderOffset = Number.isInteger(number) && number >= 0 && number <= 1_000_000 ? number : 0;
+  const offset = term ? currentSearch.offset ?? 0 : folderOffset;
+  const sort = params.get('sort') === 'oldest' ? 'oldest' : 'newest';
+  const daysFilter = historyOptions.includes(params.get('days')) ? params.get('days') : '';
+  const delivery = deliveryOptions.includes(params.get('delivery')) ? params.get('delivery') : '';
+  const filtered = Boolean(daysFilter || delivery);
+  const query = new URLSearchParams({ folder, offset });
+  if (sort === 'oldest') query.set('sort', sort);
+  if (daysFilter) query.set('days', daysFilter);
+  if (delivery) query.set('delivery', delivery);
+  const path = `/forms/${form.id}/submissions`;
+  const searchRequest = useMemo(() => term ? { method: 'POST', body: {
+    q: term, field: searchField || undefined, folder, offset, sort, days: daysFilter || undefined, delivery: delivery || undefined,
+  } } : undefined, [term, searchField, folder, offset, sort, daysFilter, delivery, session.workspace.id]);
+  const { data, loading, error, reload } = useProductResource(
+    searchRequest ? `${path}/search` : `${path}?${query}`, searchRequest ?? session.workspace.id, 0, searchRequest,
+  );
+  const catalog = useProductResource(fieldFolders[folder] ? `${path}/export-fields?folder=${folder}` : null, session.workspace.id);
+  const items = data?.submissions || [];
+  const pageFields = inboxColumns(items);
+  const catalogFields = (catalog.data?.columns || []).filter(column => column.id.startsWith('field:')).map(column => column.label);
+  const preference = columnPreferences[folder] ?? {};
+  const pinnedFields = (preference.selected === 'all' ? [] : preference.selected ?? [])
+    .filter(id => id.startsWith('field:')).map(id => id.slice(6));
+  const fields = [...new Set([...pageFields, ...catalogFields, ...pinnedFields])];
+  const options = [submittedColumn, deliveryColumn, ...fields.map(label => ({ id: `field:${label}`, label }))];
+  const columnsById = new Map(options.map(column => [column.id, column]));
+  const storedOrder = preference.order ?? [];
+  const orderedIds = new Set([...storedOrder, ...columnsById.keys()]);
+  const available = [...orderedIds].map(id => columnsById.get(id)).filter(Boolean);
+  const selectedColumns = preference.selected === 'all' ? available.map(column => column.id)
+    : preference.selected ?? [submittedColumn.id, ...pageFields.slice(0, 5).map(key => `field:${key}`)];
+  const visibleColumns = available.filter(column => selectedColumns.includes(column.id));
+  const visibleIds = visibleColumns.map(column => column.id);
+  const searchFields = [...new Set([...fields, ...(searchField ? [searchField] : [])])].sort((a, b) => a.localeCompare(b));
+  const canManage = session.workspace.canManageForms;
+
+  useEffect(() => {
+    setSearch(null);
+    setNotice('');
+  }, [folder]);
+
+  function updateQuery(id, nextFolder, nextOffset, replace = false) {
+    const next = new URLSearchParams(params);
+    if (id) next.set('submission', id);
+    else next.delete('submission');
+    if (nextFolder === 'spam') next.set('folder', 'spam');
+    else next.delete('folder');
+    if (nextFolder !== folder) {
+      next.delete('delivery');
+      next.delete('days');
+    }
+    if (term && nextFolder === folder) {
+      if (nextOffset !== offset) setSearch(current => ({ ...current, offset: nextOffset }));
+      next.delete('offset');
+    } else if (nextOffset) next.set('offset', String(nextOffset));
+    else next.delete('offset');
+    if (next.toString() !== params.toString()) setParams(next, { replace });
+  }
+
+  function setOffset(nextOffset) {
+    updateQuery(null, folder, nextOffset);
+  }
+
+  function switchFolder(id) {
+    if (id !== folder) updateQuery(null, id, 0);
+  }
+
+  function updateFilters(changes) {
+    const next = new URLSearchParams(params);
+    next.delete('offset');
+    next.delete('submission');
+    if (term && offset) setSearch(current => ({ ...current, offset: 0 }));
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    if (next.toString() !== params.toString()) setParams(next, { preventScrollReset: true });
+  }
+
+  function applySearch(value, field = searchField) {
+    const nextTerm = value.trim();
+    setSearch({ folder, draft: value, term: nextTerm, field, offset: 0 });
+    if (nextTerm === term && field === searchField && offset === 0 && !active && nextTerm) reload();
+    updateFilters({});
+  }
+
+  function loadFields() {
+    if (!fieldFolders[folder]) setFieldFolders(previous => ({ ...previous, [folder]: true }));
+  }
+
+  function refresh() {
+    reload();
+    if (fieldFolders[folder]) catalog.reload();
+  }
+
+  function sortPage(nextSort) {
+    setColumnPreferences(previous => ({
+      ...previous, [folder]: { ...previous[folder], sort: nextSort },
+    }));
+  }
+
+  function chooseColumns(choice) {
+    setColumnPreferences(previous => {
+      if (choice === null) return { ...previous, [folder]: {} };
+      const saved = previous[folder];
+      const sort = choice === 'all' || choice.includes(saved?.sort?.id) ? saved?.sort : null;
+      return { ...previous, [folder]: { ...saved, selected: choice, sort } };
+    });
+  }
+
+  function moveColumn(id, target) {
+    const order = [...orderedIds];
+    const sourceIndex = order.indexOf(id);
+    const targetIndex = order.indexOf(target);
+    if (sourceIndex === targetIndex || sourceIndex === -1 || targetIndex === -1) return;
+    order.splice(sourceIndex, 1);
+    order.splice(targetIndex, 0, id);
+    setColumnPreferences(previous => ({
+      ...previous, [folder]: { ...previous[folder], selected: preference.selected ?? visibleIds, order },
+    }));
+  }
+
+  function resizeColumn(id, width, baseline) {
+    setColumnPreferences(previous => {
+      const saved = previous[folder];
+      const knownWidths = saved?.widths ?? baseline;
+      if (knownWidths[id] === width) return previous;
+      return { ...previous, [folder]: { ...saved, widths: { ...knownWidths, [id]: width } } };
+    });
+  }
+
+  function changed(message) {
+    const reflow = offset > 0 && items.length === 1;
+    updateQuery(null, folder, reflow ? Math.max(0, offset - data.limit) : offset, true);
+    if (!reflow) reload();
+    if (fieldFolders[folder]) catalog.reload();
+    setNotice(message);
+    onChanged();
+  }
+
+  const singular = data?.total === 1;
+  const label = folder === 'spam' ? (singular ? 'spam entry' : 'spam entries') : (singular ? 'submission' : 'submissions');
+  const { plan, submissionHistoryDays, retentionDays } = session.workspace;
+  const days = folder === 'spam' ? data?.spamHistoryDays : submissionHistoryDays ?? retentionDays;
+  const canUpgradeHistory = canManage && (plan === 'free' || (folder !== 'spam' && plan === 'starter'));
+  return (
+    <section className="product-panel inbox-panel" aria-labelledby="form-inbox-title">
+      <div className="product-panel-heading">
+        <div><h2 id="form-inbox-title">Submissions</h2><p>Review the entries this form receives.</p></div>
+        <div className="inbox-folders" role="group" aria-label="Submission folder">
+          {folders.map(({ id, label, icon: Icon }) => (
+            <ProductButton key={id} styleType="secondary" aria-pressed={id === folder} onClick={() => switchFolder(id)}><Icon size={16} aria-hidden="true" /> {label}</ProductButton>
+          ))}
+        </div>
+      </div>
+      <div className="inbox-tools">
+        <div className="inbox-tools-state">
+          {data && <p>{data.total.toLocaleString()} {term ? 'matching ' : ''}{label} <span aria-hidden="true">·</span> <ProviderLink to="/docs/submissions-api">Use the API</ProviderLink></p>}
+          <form className="inbox-search" role="search" onSubmit={event => { event.preventDefault(); applySearch(draft); }}>
+            <label className="product-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search submissions"
+              value={draft} maxLength={120} onFocus={loadFields} onChange={event => setSearch({ folder, draft: event.target.value, term, field: searchField, offset })} placeholder="Search this folder" /></label>
+            <label className="inbox-search-scope"><span>Search in</span>
+              <select value={searchField} onFocus={loadFields} onChange={event => {
+                setSearch({ folder, draft, term, field: event.target.value, offset: 0 });
+                if (term) updateFilters({});
+              }}>
+                <option value="">All fields</option>
+                {searchFields.map(field => <option key={field} value={field}>{field}</option>)}
+              </select>
+            </label>
+            <ProductButton type="submit" styleType="secondary" disabled={!draft.trim() && !term}>Search</ProductButton>
+            {term && <ProductButton styleType="text" onClick={() => applySearch('', '')}>Clear search</ProductButton>}
+          </form>
+        </div>
+        <div className="inbox-tool-actions">
+          {data?.folderTotal > 0 && <ColumnPicker key={`columns-${folder}`} available={available} visible={visibleIds} catalog={catalog}
+            onOpen={loadFields} onMove={moveColumn} onChange={chooseColumns} />}
+          <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={!data?.folderTotal} onClick={() => setShowExport(true)}>
+            <Download size={16} aria-hidden="true" /> Export
+          </ProductButton>
+          <SubmissionCsvForm key={`quick-export-${folder}`} form={form} folder={folder} className="inbox-quick-export" label="CSV export">
+            {downloadError => <>
+              {downloadError?.status === 401
+                ? <ProductButton styleType="secondary" onClick={signInForExport}>Sign in to export</ProductButton>
+                : <ProductButton styleType="secondary" type="submit" disabled={!data?.folderTotal}>Download full CSV</ProductButton>}
+              <ProductNotice error={downloadError} />
+            </>}
+          </SubmissionCsvForm>
+          <ProductButton styleType="secondary" onClick={refresh} disabled={loading}><RefreshCw size={16} aria-hidden="true" /> Refresh</ProductButton>
+        </div>
+      </div>
+      <div className="inbox-sort-filters" role="group" aria-label="Submission filters">
+        <label><span>Sort</span>
+          <select value={sort} onChange={event => updateFilters({ sort: event.target.value === 'oldest' ? 'oldest' : '' })}>
+            <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+          </select>
+        </label>
+        <label><span>{folder === 'spam' ? 'When flagged' : 'When submitted'}</span>
+          <select value={daysFilter} onChange={event => updateFilters({ days: event.target.value })}>
+            <option value="">Any time</option>
+            {historyOptions.map(days => <option key={days} value={days}>Last {days} days</option>)}
+          </select>
+        </label>
+        <label><span>Delivery status</span>
+          <select value={delivery} onChange={event => updateFilters({ delivery: event.target.value })}>
+            <option value="">Any status</option>
+            {deliveryOptions.map(status => <option key={status} value={status}>{deliveryLabels[status]}</option>)}
+          </select>
+        </label>
+        {filtered && <ProductButton styleType="text" onClick={() => updateFilters({ days: '', delivery: '' })}>Clear filters</ProductButton>}
+      </div>
+      {loading && <ProductLoading label={term ? 'Searching submissions…' : folder === 'spam' ? 'Loading spam…' : 'Loading submissions…'} />}
+      <ProductNotice error={error}>{notice}</ProductNotice>
+      {data && !data.total && term && <p className="product-inline-note" role="status">No submissions match your search.</p>}
+      {data && !data.total && !term && filtered && <p className="product-inline-note" role="status">No entries match these filters.</p>}
+      {data && !data.total && !term && !filtered && (folder === 'spam'
+        ? <ProductEmpty icon={ShieldAlert} heading="No spam submissions">Flagged entries will appear here.</ProductEmpty>
+        : <ProductEmpty icon={Inbox} heading="No submissions yet" action={<ProductLink styleType="secondary" to={`/app/forms/${form.id}`}>Open form setup</ProductLink>}>Send a test message or connect your website to see entries here.</ProductEmpty>
+      )}
+      {items.length > 0 && <SubmissionTable key={`table-${folder}`} items={items} columns={visibleColumns} widths={preference.widths} sort={preference.sort} onSort={sortPage}
+        onResize={resizeColumn} onMove={moveColumn} onSelect={id => updateQuery(id, folder, offset)} />}
+      {data?.total > data?.limit && items.length > 0 && (
+        <div className="product-pagination" aria-label="Submission pages">
+          <p>{offset + 1}–{offset + items.length} of {data.total}</p>
+          <ProductButton styleType="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - data.limit))}>Previous</ProductButton>
+          <ProductButton styleType="secondary" disabled={offset + data.limit >= data.total} onClick={() => setOffset(offset + data.limit)}>Next</ProductButton>
+        </div>
+      )}
+      {data?.total > 0 && !items.length && offset > 0 && <ProductButton styleType="secondary" onClick={() => setOffset(0)}>Back to latest</ProductButton>}
+      {days > 0 && <div className="inbox-history">
+        <p>{folder === 'spam' ? `Spam history covers the last ${days} days.` : `This inbox shows stored submissions from the last ${days} days.`}</p>
+        {canUpgradeHistory && <UpgradeFeatureButton feature={folder === 'spam' ? 'spam-history' : 'submission-history'} styleType="text">Explore longer history</UpgradeFeatureButton>}
+      </div>}
+      {active && <SubmissionDialog key={active} form={form} id={active} workspaceId={session.workspace.id} canManage={canManage}
+        onClose={() => updateQuery(null, folder, offset, true)} onChanged={changed} onDeliverySettled={reload} />}
+      {showExport && <SubmissionExport key={`export-${folder}`} form={form} folder={folder} onClose={() => setShowExport(false)} />}
+    </section>
+  );
+}

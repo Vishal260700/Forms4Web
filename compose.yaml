@@ -1,0 +1,31 @@
+x-forms4web: &forms4web
+  image: ${FORMS4WEB_IMAGE:-forms4web:latest}
+  env_file: ${FORMS4WEB_ENV_FILE:-./backend/.env.production}
+  restart: unless-stopped
+  stop_grace_period: 90s
+
+services:
+  api:
+    <<: *forms4web
+    environment:
+      NODE_ENV: production
+      RUNTIME_ROLE: api
+      HOST: 0.0.0.0
+      PORT: 8787
+    ports:
+      - "127.0.0.1:${FORMS4WEB_API_PORT:-8787}:8787"
+  delivery:
+    <<: *forms4web
+    environment:
+      NODE_ENV: production
+      RUNTIME_ROLE: delivery
+  analytics:
+    <<: *forms4web
+    environment:
+      NODE_ENV: production
+      RUNTIME_ROLE: analytics
+  cleanup:
+    <<: *forms4web
+    environment:
+      NODE_ENV: production
+      RUNTIME_ROLE: cleanup

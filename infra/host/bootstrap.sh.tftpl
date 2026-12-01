@@ -1,0 +1,36 @@
+#!/bin/bash
+set -Eeuo pipefail
+umask 077
+
+# EIP association can complete after cloud-init starts.
+for attempt in $(seq 1 30); do
+  if timeout 120 dnf -y install docker awscli-2; then
+    break
+  fi
+  if [ "$attempt" -eq 30 ]; then
+    exit 1
+  fi
+  sleep 10
+done
+
+install -d -m 0700 /etc/forms4web /var/lib/forms4web
+cat >/etc/forms4web/host.env <<'EOF'
+AWS_REGION='${aws_region}'
+APP_CONFIG_PATH='${app_config_path}'
+APP_REPOSITORY='${repository_url}'
+CADDY_IMAGE='${caddy_image}'
+EOF
+base64 -d > /usr/local/sbin/forms4web-release <<'EOF'
+${release_script}
+EOF
+chmod 0700 /usr/local/sbin/forms4web-release
+
+curl -fsSL --retry 12 --retry-delay 5 --connect-timeout 10 --max-time 35 \
+  'https://truststore.pki.rds.amazonaws.com/${aws_region}/${aws_region}-bundle.pem' \
+  -o /etc/forms4web/rds-ca.pem
+grep -q -- '-----BEGIN CERTIFICATE-----' /etc/forms4web/rds-ca.pem
+chmod 0644 /etc/forms4web/rds-ca.pem
+
+systemctl enable --now docker
+systemctl enable --now amazon-ssm-agent
+touch /etc/forms4web/host-ready

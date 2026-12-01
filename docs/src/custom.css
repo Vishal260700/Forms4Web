@@ -1,0 +1,37 @@
+:root {
+  --ifm-color-primary: #634706;
+  --ifm-color-primary-dark: #593f05;
+  --ifm-color-primary-darker: #543c05;
+  --ifm-color-primary-darkest: #453204;
+  --ifm-color-primary-light: #6d4e07;
+  --ifm-color-primary-lighter: #725207;
+  --ifm-color-primary-lightest: #815d08;
+  --ifm-navbar-height: 4rem;
+  --ifm-code-font-size: 95%;
+  --ifm-font-family-base: system-ui, sans-serif;
+  --docusaurus-highlighted-code-line-bg: rgb(255 213 81 / 20%);
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #ffd551;
+  --ifm-color-primary-dark: #ffcd2f;
+  --ifm-color-primary-darker: #ffc91e;
+  --ifm-color-primary-darkest: #eeb600;
+  --ifm-color-primary-light: #ffdd73;
+  --ifm-color-primary-lighter: #ffe184;
+  --ifm-color-primary-lightest: #ffecb7;
+  --docusaurus-highlighted-code-line-bg: rgb(255 213 81 / 14%);
+}
+
+.navbar__brand {
+  gap: .45rem;
+}
+
+.main-wrapper article h1 {
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+
+.main-wrapper article .markdown > h2 {
+  padding-top: .5rem;
+}
