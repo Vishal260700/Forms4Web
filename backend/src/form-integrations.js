@@ -1,6 +1,7 @@
 import { Router } from "express";
 import ipaddr from "ipaddr.js";
 import { z } from "zod";
+import { createNotion, normalizeNotionDataSourceId } from "./notion.js";
 import { cleanInline, consume, digest, HttpError, id, nowIso, parse, webUrl } from "./primitives.js";
 
 const limits = { free: 0, starter: 1, pro: 5, business: 10 };
@@ -15,7 +16,7 @@ const protectedWebhookHeaders = new Set([
   "upgrade", "user-agent", "via", "x-http-method", "x-http-method-override", "x-method-override", "x-real-ip", "true-client-ip",
 ]);
 const protectedHeaderPrefixes = /^(?:cf-connecting-|proxy-|sec-|x-forms4web-|x-forwarded-|x-original-|x-rewrite-)/;
-const formats = { json: "JSON webhook", slack: "Slack", discord: "Discord", telegram: "Telegram" };
+const formats = { json: "JSON webhook", slack: "Slack", discord: "Discord", telegram: "Telegram", notion: "Notion" };
 const providerHosts = {
   slack: ["hooks.slack.com", "hooks.slack-gov.com"],
   discord: ["discord.com", "discordapp.com"],
@@ -23,9 +24,11 @@ const providerHosts = {
 };
 const destinationSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
-  format: z.enum(["json", "slack", "discord", "telegram"]).optional(),
+  format: z.enum(["json", "slack", "discord", "telegram", "notion"]).optional(),
   url: z.string().trim().min(1).max(2000).optional(),
   chatId: z.string().trim().max(32).optional(),
+  notionToken: z.string().trim().regex(/^[A-Za-z0-9_-]{1,512}$/, "Enter a valid Notion connection token.").optional(),
+  notionDataSourceId: z.string().trim().max(36).optional(),
   enabled: z.boolean().optional(),
   payloadFormat: z.enum(["event", "fields"]).optional(),
   headers: z.array(z.strictObject({
@@ -181,8 +184,9 @@ function webhookBody(event, { format, chatId, payloadFormat }) {
   return event;
 }
 
-export function createFormIntegrations(store, telegram, { encryptedStorage } = {}) {
+export function createFormIntegrations(store, telegram, { encryptedStorage, notionFetch } = {}) {
   const { db, pack, unpack, transaction } = store;
+  const notion = createNotion(notionFetch);
   const managedFor = db.prepare("SELECT * FROM form_webhook_destinations WHERE form_id = ? ORDER BY sequence");
   const findForm = db.prepare(`
     SELECT forms.id, forms.workspace, forms.name, forms.settings, workspaces.plan FROM forms
@@ -202,7 +206,10 @@ export function createFormIntegrations(store, telegram, { encryptedStorage } = {
     return url.href;
   }
 
-  function webhookRequest(destination, event, signingSecret) {
+  function deliveryRequest(destination, event, signingSecret) {
+    if (destination.format === "notion") {
+      return { notion: { ...destination.notion, event } };
+    }
     return { url: deliveryUrl(destination), body: webhookBody(event, destination), eventId: event.id, signingSecret,
       ...(destination.headers && { headers: destination.headers }) };
   }
@@ -258,6 +265,27 @@ export function createFormIntegrations(store, telegram, { encryptedStorage } = {
     return form;
   }
 
+  function hasNotionSettings(input) {
+    return input.notionToken !== undefined || input.notionDataSourceId !== undefined;
+  }
+
+  function requireNotionSettings(input) {
+    if (input.url !== undefined || input.chatId !== undefined || input.payloadFormat !== undefined || input.headers !== undefined) {
+      throw new HttpError(400, "Enter a Notion connection token and data source ID for this destination.");
+    }
+    if (!encryptedStorage) throw new HttpError(503, "Notion connections require encrypted storage.");
+  }
+
+  async function validateNotion(form, input, saved) {
+    requireNotionSettings(input);
+    const token = input.notionToken ?? saved?.token;
+    if (!token) throw new HttpError(400, "Enter your Notion connection token.");
+    const dataSourceId = normalizeNotionDataSourceId(input.notionDataSourceId ?? saved?.dataSourceId);
+    if (token === saved?.token && dataSourceId === saved.dataSourceId) return null;
+    await consume(db, `notion-connection:${form.workspace}`, 15, 60_000);
+    return { token, dataSourceId, titlePropertyId: await notion.validate(token, dataSourceId) };
+  }
+
   async function changingTelegramDestination(form, destinationId) {
     if (!destinationId) return null;
     if (!limits[form.plan]) throw new HttpError(403, "Integrations require a paid plan.");
@@ -278,6 +306,7 @@ export function createFormIntegrations(store, telegram, { encryptedStorage } = {
       destinations: destinations.filter(destination => destination.format !== "google-sheets").map(destination => {
         const { id, name, url, format, chatId, enabled, managedBot, chatTitle, chatType, headers, payloadFormat } = destination;
         const common = { id, name, format, enabled, active: enabled && included.has(id) && available(destination) };
+        if (format === "notion") return { ...common, hostname: "api.notion.com", dataSourceId: destination.notion.dataSourceId };
         if (managedBot) return { ...common, hostname: "api.telegram.org", managed: true, available: available(destination), chatTitle, chatType };
         return { ...common, hostname: new URL(url).hostname, chatId,
           ...(format === "json" && { payloadFormat: payloadFormat ?? "event" }),
@@ -302,7 +331,8 @@ export function createFormIntegrations(store, telegram, { encryptedStorage } = {
       const index = destinations.findIndex(item => item.id === req.params.destinationId && item.format !== "google-sheets");
       if (index === -1) throw new HttpError(404, "Integration destination not found.");
       const target = destinations[index];
-      if (index >= limit || !target.enabled || !available(target) || !unpack(form.settings).webhookSigningSecret) {
+      if (index >= limit || !target.enabled || !available(target)
+          || (target.format !== "notion" && !unpack(form.settings).webhookSigningSecret)) {
         throw new HttpError(409, "An active integration destination is required.");
       }
       await consume(db, "webhook-test:" + form.workspace, 5, 60_000);
@@ -354,28 +384,66 @@ export function createFormIntegrations(store, telegram, { encryptedStorage } = {
       res.status(req.params.destinationId ? 200 : 201).json(await view(req));
     });
     router.post(route, protectMutation, requireSession, requireFormManager, async (req, res) => {
-      const input = parse(destinationSchema.required({ url: true, format: true }), req.body);
+      const input = parse(destinationSchema.required({ format: true }), req.body);
+      let connection;
+      if (input.format === "notion") {
+        const form = await workspaceForm(req);
+        await requireCapacity(form);
+        connection = await validateNotion(form, input);
+      } else if (hasNotionSettings(input)) {
+        throw new HttpError(400, "Notion settings are available for Notion destinations.");
+      } else if (!input.url) {
+        throw new HttpError(400, "Enter a webhook URL.");
+      }
       await transaction(async () => {
         const form = await workspaceForm(req);
         await requireCapacity(form);
+        const name = cleanInline(input.name || "") || formats[input.format];
+        if (connection) {
+          await addDestination.run(id(), form.id, name, pack({ format: "notion", notion: connection, enabled: input.enabled ?? true }), nowIso());
+          return;
+        }
         const details = webhookDestination(input.url, input.format, input.chatId || "");
         const payloadFormat = webhookPayloadFormat(input.payloadFormat, details.format);
         const headers = webhookHeaders(input.headers, details);
         if (headers && !encryptedStorage) throw new HttpError(503, "Custom webhook headers require encrypted storage.");
-        const name = cleanInline(input.name || "") || formats[details.format];
         await addDestination.run(id(), form.id, name, pack({ ...details, headers, payloadFormat, enabled: input.enabled ?? true }), nowIso());
       });
       res.status(201).json(await view(req));
     });
     router.patch(route + "/:destinationId", protectMutation, requireSession, requireFormManager, async (req, res) => {
       const input = parse(destinationSchema, req.body);
+      const targetFor = async form => (await routes(form)).find(destination => destination.id === req.params.destinationId && destination.format !== "google-sheets");
+      let checked;
+      if (hasNotionSettings(input)) {
+        const form = await workspaceForm(req);
+        const previous = await targetFor(form);
+        if (!previous) throw new HttpError(404, "Integration not found.");
+        if (!limits[form.plan]) throw new HttpError(403, "Integrations require a paid plan.");
+        if (previous.format !== "notion" || (input.format && input.format !== "notion")) {
+          throw new HttpError(400, "Notion settings are available for Notion destinations.");
+        }
+        checked = { version: previous.version, connection: await validateNotion(form, input, previous.notion) };
+      }
       await transaction(async () => {
         const form = await workspaceForm(req);
-        const previous = (await routes(form)).find(destination => destination.id === req.params.destinationId && destination.format !== "google-sheets");
+        const previous = await targetFor(form);
         if (!previous) throw new HttpError(404, "Integration not found.");
         if (!limits[form.plan]) throw new HttpError(403, "Integrations require a paid plan.");
         const enabled = input.enabled ?? previous.enabled;
         const format = input.format ?? previous.format;
+        if (format === "notion" || previous.format === "notion") {
+          if (format !== previous.format) throw new HttpError(400, "Create a new destination to switch to or from Notion.");
+          requireNotionSettings(input);
+          if (checked && checked.version !== previous.version) throw new HttpError(409, "The Notion destination changed. Reload and try again.");
+          const name = cleanInline(input.name ?? previous.name) || formats.notion;
+          const changed = Boolean(checked?.connection) || previous.enabled !== enabled;
+          const details = { format, notion: checked?.connection ?? previous.notion, enabled };
+          const updated = await db.prepare("UPDATE form_webhook_destinations SET name = ?, destination = ?, version = version + ? WHERE id = ? AND version = ?")
+            .run(name, pack(details), Number(changed), previous.id, previous.version);
+          if (!updated.changes) throw new HttpError(409, "The Notion destination changed. Reload and try again.");
+          return;
+        }
         const payloadFormat = webhookPayloadFormat(input.payloadFormat, format, previous);
         if (previous.managedBot) {
           if (input.headers !== undefined) throw new HttpError(400, "Custom headers are available for named JSON webhook destinations.");
@@ -469,7 +537,7 @@ export function createFormIntegrations(store, telegram, { encryptedStorage } = {
       event: "submission.created", id: submissionId, form: { id: form.id, name: payload.formName },
       fields: unpack(submission.fields), createdAt: submission.created_at,
     };
-    return webhookRequest(destination, event, webhookSigningSecret);
+    return deliveryRequest(destination, event, webhookSigningSecret);
   }
 
   async function testDelivery(test, testId) {
@@ -478,12 +546,13 @@ export function createFormIntegrations(store, telegram, { encryptedStorage } = {
     const destinations = (await routes(form)).slice(0, limits[form.plan]);
     const destination = destinations.find(item => item.id === test.destinationId && item.format !== "google-sheets");
     const { webhookSigningSecret } = unpack(form.settings);
-    if (!destination?.enabled || !available(destination) || destination.version !== test.version || !webhookSigningSecret) return null;
-    return webhookRequest(destination, {
+    if (!destination?.enabled || !available(destination) || destination.version !== test.version
+        || (destination.format !== "notion" && !webhookSigningSecret)) return null;
+    return deliveryRequest(destination, {
       event: "webhook.test", id: testId, form: { id: form.id, name: "Webhook test" },
       fields: { message: "This is a Forms4Web test event." }, createdAt: test.createdAt,
     }, webhookSigningSecret);
   }
 
-  return { createRouter, requireCapacity, canConnectSheet, canSendSheet, schedule, delivery, testDelivery };
+  return { createRouter, requireCapacity, canConnectSheet, canSendSheet, schedule, delivery, testDelivery, sendNotion: notion.send };
 }

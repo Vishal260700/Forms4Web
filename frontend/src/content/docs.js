@@ -133,9 +133,9 @@ const gettingStarted = [
     section('Keep the visitor on the page', 'Use the Fetch example if the page should retain its scroll position. Announce pending, successful, and failed requests in a status region. Clear the fields only after the service receives the submission.', links(['Inline JavaScript example', '/examples/ajax-contact-form'], ['Validation example', '/examples/javascript-form-validation'])),
     section('Collect different kinds of input', 'Try a feedback panel, a short survey, or a file upload. The previews run in the browser. To send a real submission from your website, use the copyable source with a key from your workspace.', links(['Feedback panel', '/examples/popover-feedback-widget'], ['Multi-step survey', '/examples/multistep-survey-form'], ['Attachment example', '/examples/file-upload-form'], ['All examples', '/examples'])),
   ]),
-  doc('integrations', 'Connect a destination', 'Deliver events to webhooks, Slack, Discord, Telegram, or Google Sheets.', [
+  doc('integrations', 'Connect a destination', 'Send submissions to webhooks, Slack, Discord, Telegram, Google Sheets, or Notion.', [
     section('Configure a webhook', [
-      'Open Integrations on the form and add a public HTTPS endpoint using the default port. A form can connect 1 destination on Starter, 5 on Pro, and 10 on Agency, including Google Sheets. Choose JSON for a receiver you maintain. Return a 2xx status when the receiver accepts an event. Failed or timed-out deliveries can be retried.',
+      'Open Integrations on the form and add a public HTTPS endpoint using the default port. A form can connect 1 destination on Starter, 5 on Pro, and 10 on Agency. Choose JSON for a receiver you maintain. Return a 2xx status when the receiver accepts an event. Failed or timed-out deliveries can be retried.',
       'Choose Event details under Payload format for the default JSON with fields inside fields. Choose Form fields to send the field names at the top level, for example when mapping fields in Zapier, Make, or n8n. The flat body uses submittedAt for the submission timestamp and reserves forms4webTest for test deliveries. Submitted values with those names remain available in the inbox and in the Event details format.',
       'Use Send test on a saved active JSON webhook to check the connection. Forms4Web sends one signed sample in the selected format. An Event details test uses the webhook.test event, and a Form fields test has forms4webTest set to true. Check for the marker before running live automations. The test result shows the endpoint’s HTTP status when it responds and reports timeouts separately. The test uses no submission allowance.',
       'Named JSON destinations support up to 10 request headers, including Authorization. Header values are encrypted with the destination and used for test and submission deliveries. The saved configuration shows header names. Replace a value by entering it again. If you change the webhook URL, enter any header values you want sent to the new endpoint.',
@@ -166,7 +166,13 @@ const gettingStarted = [
       'Use Change spreadsheet to send future submissions to a different spreadsheet or tab. Choose your current tab to refresh Google authorization and keep its column mapping and queued deliveries. After disconnecting, you can select the same tab again from the original form. New rows start after existing data and any rows already reserved for that tab.',
       'If Google authorization expires, start it again from the form’s Google Sheets settings. If you’ve signed out, sign in and open the intended form’s Integrations to restart setup.',
     ], links(['Google Sheets guide', '/integrations/google-sheets'])),
-    section('Build a workflow', 'For Notion, Airtable, or another service, point the JSON webhook at a workflow engine or server you control. Map only the fields the destination needs and store its credentials in the workflow.', links(['Browse integrations', '/integrations'])),
+    section('Connect Notion', [
+      'Create an internal Notion connection with Read content and Insert content capabilities. Add it as a connection on the original database. In the database’s settings, open Manage data sources and choose Copy data source ID.',
+      'In the form’s Integrations tab, choose Notion and enter the connection token and data source ID. Use Send test to create a page titled Forms4Web test. To rotate a token, edit the destination and enter the new token. Leave the token field blank to keep the saved credential.',
+      'Each new submission creates a database page. The title uses the form name, and the page body contains the timestamp, submission ID, and form fields. Long responses may be shortened in Notion. The full response and any attached files remain in the form inbox.',
+      'Forms4Web retries explicit rate limits for submission delivery. If a request times out or returns an ambiguous error, check the Notion database for the submission ID before manually creating a replacement page.',
+    ], links(['Notion setup guide', '/integrations/notion'])),
+    section('Build a workflow', 'For Airtable or another service, point the JSON webhook at a workflow engine or server you control. Map only the fields the destination needs and store its credentials in the workflow.', links(['Browse integrations', '/integrations'])),
   ]),
 ];
 

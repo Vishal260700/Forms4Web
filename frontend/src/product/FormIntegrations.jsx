@@ -16,7 +16,7 @@ const integrations = [
   { id: 'slack', name: 'Slack', icon: Hash, color: 'rose', description: 'Send a notification to the Slack channel where your team works.', guide: '/integrations/slack', endpoint: 'Slack incoming webhook URL' },
   { id: 'discord', name: 'Discord', icon: MessagesSquare, color: 'lilac', description: 'Post new submissions to a Discord channel.', guide: '/integrations/discord', endpoint: 'Discord channel webhook URL' },
   { id: 'json', name: 'Webhook', icon: Webhook, color: 'gold', description: 'Send signed JSON events to your service or to Zapier, Make, or n8n.', guide: '/integrations/webhooks', endpoint: 'Webhook URL' },
-  { id: 'notion', name: 'Notion', icon: BookOpen, color: 'lilac', description: 'Turn form responses into database entries for your team.', guide: '/integrations/notion', upcoming: true },
+  { id: 'notion', name: 'Notion', icon: BookOpen, color: 'lilac', description: 'Create a database entry for each new submission.', guide: '/integrations/notion' },
   { id: 'airtable', name: 'Airtable', icon: Blocks, color: 'sky', description: 'Route submissions to a table in your Airtable base.', guide: '/integrations/airtable', upcoming: true },
 ];
 
@@ -51,6 +51,7 @@ function IntegrationRequest({ onClose }) {
 
 function IntegrationEditor({ integration, destination, customHeaders, onSave, onCancel, busy }) {
   const canConfigureHeaders = customHeaders && integration.id === 'json' && destination?.id !== 'legacy';
+  const isNotion = integration.id === 'notion';
   const [headers, setHeaders] = useState(() => (destination?.headerNames ?? []).map(name => ({
     key: `saved-${name}`, name, value: '', saved: true,
   })));
@@ -66,19 +67,32 @@ function IntegrationEditor({ integration, destination, customHeaders, onSave, on
     const name = data.get('name')?.trim();
     const url = data.get('url')?.trim();
     const chatId = data.get('chatId')?.trim();
+    const notionToken = data.get('notionToken')?.trim();
+    const notionDataSourceId = data.get('notionDataSourceId')?.trim();
     const payloadFormat = data.get('payloadFormat');
     const customHeaders = headers.filter(header => !url || !header.saved || header.value)
       .map(header => ({ name: header.name.trim(), ...(header.value && { value: header.value }) }));
     onSave({ format: integration.id, ...(name ? { name } : {}), ...(url ? { url } : {}), ...(payloadFormat && { payloadFormat }),
-      ...(chatId !== undefined ? { chatId } : {}), ...(canConfigureHeaders && { headers: customHeaders }) });
+      ...(chatId !== undefined ? { chatId } : {}), ...(canConfigureHeaders && { headers: customHeaders }),
+      ...(isNotion && { notionDataSourceId, ...(notionToken && { notionToken }) }) });
   }
 
   return <form className="product-fields" onSubmit={submit}>
     {destination?.id !== 'legacy' && <label>Destination name <span className="product-field-hint">Optional</span><input name="name" maxLength={80} placeholder={integration.name} defaultValue={destination?.name || ''} /></label>}
-    {!destination?.managed && <label>{integration.endpoint}
+    {!isNotion && !destination?.managed && <label>{integration.endpoint}
       <input name="url" type={integration.id === 'telegram' ? 'password' : 'url'} autoComplete="off" spellCheck={false} maxLength={2000} placeholder={integration.id === 'telegram' ? 'https://api.telegram.org/bot…/sendMessage' : 'https://'} required={!destination} />
       {destination && <span className="product-field-hint">Leave blank to keep the saved endpoint on {destination.hostname}.</span>}
     </label>}
+    {isNotion && <>
+      <label>Notion connection token
+        <input name="notionToken" type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!destination} />
+        <span className="product-field-hint">{destination ? 'Leave blank to keep the saved token.' : 'Use an internal connection with Read content and Insert content access to the database.'}</span>
+      </label>
+      <label>Notion data source ID
+        <input name="notionDataSourceId" autoComplete="off" spellCheck={false} maxLength={36} defaultValue={destination?.dataSourceId ?? ''} required />
+        <span className="product-field-hint">In the Notion database menu, choose Manage data sources, then Copy data source ID.</span>
+      </label>
+    </>}
     {integration.id === 'telegram' && !destination?.managed && <label>Telegram chat ID<input name="chatId" maxLength={32} required defaultValue={destination?.chatId || ''} /></label>}
     {integration.id === 'json' && <label>Payload format
       <select name="payloadFormat" defaultValue={destination?.payloadFormat ?? 'event'}>
@@ -121,6 +135,7 @@ function destinationTestFailure(result, format) {
       : result.httpStatus ? `The destination returned HTTP ${result.httpStatus}.` : 'The test was not confirmed.';
     const remedy = format === 'json' ? 'Check that your endpoint accepts the selected JSON format and responds promptly with a 2xx status.'
       : format === 'telegram' ? 'Check that the bot can send messages to the selected chat.'
+        : format === 'notion' ? 'Check the saved token and confirm the connection has Insert content access to the database.'
         : 'Check that the webhook is still active and can post to the selected channel.';
     return `${reason} ${remedy}`;
   }
@@ -155,6 +170,7 @@ function DestinationTest({ path, destination, disabled }) {
       <span className="product-field-hint">{destination.payloadFormat === 'fields'
         ? <>Sends signed sample fields with <code>forms4webTest</code> set to true.</>
         : destination.format === 'json' ? <>Sends a signed <code>webhook.test</code> event with sample data.</>
+          : destination.format === 'notion' ? 'Creates a test page in your Notion database.'
           : 'Posts a test notification with sample data.'}</span>
     </div>}
     {pending && !error && (!status || status === 'queued') && <ProductLoading label="Waiting for the test result…" />}

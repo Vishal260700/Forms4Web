@@ -14,13 +14,13 @@ const telegramConfig = {
   TELEGRAM_WEBHOOK_SECRET: "f4w_fake_webhook_secret_for_tests_only",
 };
 
-async function start(t, { webhookSend, googleSheets = false, telegram = false, encryptedStorage = true }) {
+async function start(t, { webhookSend, notionFetch, googleSheets = false, telegram = false, encryptedStorage = true }) {
   const application = createApp(loadConfig({
     NODE_ENV: "test", DATA_PATH: ":memory:", APP_ORIGIN: origin,
     ...(encryptedStorage && { DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") }),
     ...(googleSheets && { GOOGLE_SHEETS_CLIENT_ID: "test-client-id", GOOGLE_SHEETS_CLIENT_SECRET: "test-client-secret" }),
     ...(telegram && telegramConfig),
-  }), { webhookSend, googleSheetsFetch: () => assert.fail("This test does not contact Google") });
+  }), { webhookSend, notionFetch, googleSheetsFetch: () => assert.fail("This test does not contact Google") });
   const { db } = application.store;
   const server = application.app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -68,6 +68,119 @@ async function waitFor(read) {
   }
   assert.fail("Timed out waiting for integration delivery");
 }
+
+test("Notion stores its connection securely and creates pages for tests and new submissions", async t => {
+  const token = "ntn_fixture_first";
+  const nextToken = "ntn_fixture_new";
+  const source = randomUUID();
+  const otherSource = randomUUID();
+  const requests = [];
+  let pageResponse = 200;
+  const { call, auth, form, db, plan } = await start(t, { notionFetch: async (url, options) => {
+    requests.push({ url, ...options, body: options.body && JSON.parse(options.body) });
+    if (options.method === "GET") {
+      if (url.endsWith(otherSource)) return Response.json({ message: `Private details ${token}` }, { status: 404 });
+      return Response.json({ object: "data_source", properties: { Subject: { id: "title", type: "title" } } });
+    }
+    return Response.json({}, { status: pageResponse, headers: { "Retry-After": "300" } });
+  } });
+  const { cookie, workspace } = await auth("notion-owner@example.test");
+  const stranger = await auth("notion-stranger@example.test");
+  const record = await form(cookie);
+  const path = `/forms/${record.id}/integrations`;
+  const input = { format: "notion", notionToken: token, notionDataSourceId: source.replaceAll("-", "").toUpperCase() };
+  assert.equal((await call(path, { cookie: stranger.cookie, json: input })).status, 404);
+  assert.equal((await call(path, { cookie, json: input })).status, 403);
+  plan(workspace, "starter");
+  assert.equal((await call(path, { cookie, json: { ...input, url: "https://unrelated.example.test" } })).status, 400);
+  assert.equal(requests.length, 0);
+  const created = await call(path, { cookie, json: input });
+  assert.equal(created.status, 201);
+  const [destination] = created.data.destinations;
+  assert.deepEqual(destination, { id: destination.id, name: "Notion", format: "notion", enabled: true, active: true,
+    hostname: "api.notion.com", dataSourceId: source });
+  assert.equal(created.data.used, 1);
+  assert.equal(requests[0].url, `https://api.notion.com/v1/data_sources/${source}`);
+  assert.equal(requests[0].headers.Authorization, `Bearer ${token}`);
+  assert.equal(requests[0].headers["Notion-Version"], "2025-09-03");
+  assert.equal(requests[0].redirect, "error");
+  const saved = db.prepare("SELECT destination FROM form_webhook_destinations WHERE id = ?").get(destination.id).destination;
+  assert.match(saved, /^v1:/);
+  assert.ok(!saved.includes(token));
+
+  const destinationPath = `${path}/${destination.id}`;
+  const update = json => call(destinationPath, { method: "PATCH", cookie, json });
+  const unavailable = await update({ notionDataSourceId: otherSource });
+  assert.equal(unavailable.status, 400);
+  assert.ok(!JSON.stringify(unavailable.data).includes(token));
+  assert.equal((await update({ notionToken: nextToken, notionDataSourceId: source, name: "Tickets" })).status, 200);
+  assert.equal(requests.length, 3);
+  assert.equal((await update({ notionDataSourceId: source, name: "Notion tickets" })).status, 200);
+  assert.equal(requests.length, 3);
+
+  const tests = `${destinationPath}/tests`;
+  const requested = await call(tests, { method: "POST", cookie });
+  assert.equal(requested.status, 202);
+  const job = id => db.prepare("SELECT status, attempts, available_at, lease_token FROM dispatch_jobs WHERE id = ?").get(id);
+  await waitFor(() => job(requested.data.id)?.status === "delivered");
+  assert.equal((await call(`${tests}/${requested.data.id}`, { cookie })).data.httpStatus, 200);
+  const sample = requests[3];
+  assert.equal(sample.url, "https://api.notion.com/v1/pages");
+  assert.equal(sample.headers.Authorization, `Bearer ${nextToken}`);
+  assert.equal(sample.body.properties.title.title[0].text.content, "Forms4Web test");
+  assert.match(sample.body.children[0].paragraph.rich_text[0].text.content, /verifies the Forms4Web Notion connection/);
+
+  const submit = message => call("/submit", { json: { access_key: record.accessKey, message } });
+  const delivery = id => db.prepare("SELECT id FROM dispatch_jobs WHERE submission_id = ? AND kind = 'webhook'").get(id);
+  const response = await submit("Hello @everyone <https://example.test> **text**");
+  assert.equal(response.status, 200);
+  await waitFor(() => job(delivery(response.data.submissionId)?.id)?.status === "delivered");
+  const page = requests[4].body;
+  assert.deepEqual(page.parent, { type: "data_source_id", data_source_id: source });
+  assert.equal(page.properties.title.title[0].text.content, "New submission for Contact form");
+  assert.equal(page.children[0].paragraph.rich_text[0].type, "text");
+  const content = page.children[0].paragraph.rich_text[0].text.content;
+  assert.ok(content.includes(response.data.submissionId));
+  assert.ok(content.endsWith("message: Hello @everyone <https://example.test> **text**"));
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM submissions").get().count, 1);
+
+  pageResponse = 429;
+  const beforeThrottle = Date.now();
+  const throttled = await submit("Please retry");
+  assert.equal(throttled.status, 200);
+  const retry = await waitFor(() => {
+    const state = job(delivery(throttled.data.submissionId)?.id);
+    return state?.attempts === 1 && state.lease_token === null && state;
+  });
+  assert.equal(retry.status, "queued");
+  assert.ok(retry.available_at >= beforeThrottle + 300_000);
+
+  pageResponse = 503;
+  const unknownOutcome = await submit("Potentially accepted");
+  assert.equal(unknownOutcome.status, 200);
+  const failed = await waitFor(() => {
+    const state = job(delivery(unknownOutcome.data.submissionId)?.id);
+    return state?.status === "failed" && state;
+  });
+  assert.equal(failed.attempts, 1);
+  assert.equal((await update({ enabled: false })).status, 200);
+  assert.equal((await call(tests, { method: "POST", cookie })).status, 409);
+  const paused = await submit("Stay in the inbox");
+  assert.equal(paused.status, 200);
+  assert.equal(delivery(paused.data.submissionId), undefined);
+  assert.equal((await call(destinationPath, { method: "DELETE", cookie })).status, 200);
+  assert.equal((await call(path, { cookie })).data.used, 0);
+});
+
+test("Notion requires encryption before requesting or storing credentials", async t => {
+  const { auth, call, form, plan } = await start(t, { encryptedStorage: false, notionFetch: () => assert.fail("Notion should not be contacted") });
+  const { cookie, workspace } = await auth("notion-encryption@example.test");
+  plan(workspace, "starter");
+  const record = await form(cookie);
+  const response = await call(`/forms/${record.id}/integrations`, { cookie,
+    json: { format: "notion", notionToken: "ntn_fixture_storage", notionDataSourceId: randomUUID() } });
+  assert.equal(response.status, 503);
+});
 
 test("legacy and named webhook destinations share plan capacity and deliver separately", async t => {
   const outgoing = [];

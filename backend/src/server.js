@@ -199,9 +199,9 @@ function attachFrontend(app, frontend, config) {
   });
 }
 
-export function createRuntime(config, store, { stripeClient, googleSheetsFetch, googleSignInFetch, webhookSend, reportProgress, cognitoClient } = {}) {
+export function createRuntime(config, store, { stripeClient, googleSheetsFetch, googleSignInFetch, webhookSend, reportProgress, cognitoClient, notionFetch } = {}) {
   const telegram = createTelegramBot(config, store);
-  const formIntegrations = createFormIntegrations(store, telegram, { encryptedStorage: Boolean(config.DATA_ENCRYPTION_KEY) });
+  const formIntegrations = createFormIntegrations(store, telegram, { encryptedStorage: Boolean(config.DATA_ENCRYPTION_KEY), notionFetch });
   const googleSheets = createGoogleSheets(config, store, googleSheetsFetch, formIntegrations);
   const cognito = createCognitoDirectory(config, store, cognitoClient);
   const dispatch = createDispatch(config, store, googleSheets, formIntegrations, webhookSend, reportProgress, cognito);

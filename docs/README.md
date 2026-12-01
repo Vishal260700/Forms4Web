@@ -14,7 +14,7 @@ Connect a form on your website to an inbox, email notifications, and optional in
 * [Customize a form](customizations.md) — Choose fields, delivery settings, and what visitors see after submitting.
 * [Paid features](pro-features.md) — Send attachments, verify CAPTCHA tokens, add follow-up email, and route form events.
 * [Form examples](examples.md) — Try a working pattern, then copy and adapt its source.
-* [Connect a destination](integrations.md) — Deliver events to webhooks, Slack, Discord, Telegram, or Google Sheets.
+* [Connect a destination](integrations.md) — Send submissions to webhooks, Slack, Discord, Telegram, Google Sheets, or Notion.
 
 ## Reference and support
 

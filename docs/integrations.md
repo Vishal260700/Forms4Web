@@ -1,12 +1,12 @@
 ---
-description: "Deliver events to webhooks, Slack, Discord, Telegram, or Google Sheets."
+description: "Send submissions to webhooks, Slack, Discord, Telegram, Google Sheets, or Notion."
 ---
 
 # Connect a destination
 
 ## Configure a webhook {#configure-a-webhook}
 
-Open Integrations on the form and add a public HTTPS endpoint using the default port. A form can connect 1 destination on Starter, 5 on Pro, and 10 on Agency, including Google Sheets. Choose JSON for a receiver you maintain. Return a 2xx status when the receiver accepts an event. Failed or timed-out deliveries can be retried.
+Open Integrations on the form and add a public HTTPS endpoint using the default port. A form can connect 1 destination on Starter, 5 on Pro, and 10 on Agency. Choose JSON for a receiver you maintain. Return a 2xx status when the receiver accepts an event. Failed or timed-out deliveries can be retried.
 
 Choose Event details under Payload format for the default JSON with fields inside fields. Choose Form fields to send the field names at the top level, for example when mapping fields in Zapier, Make, or n8n. The flat body uses submittedAt for the submission timestamp and reserves forms4webTest for test deliveries. Submitted values with those names remain available in the inbox and in the Event details format.
 
@@ -66,8 +66,20 @@ If Google authorization expires, start it again from the form’s Google Sheets 
 
 * [Google Sheets guide](<https://bitebrake.com/integrations/google-sheets>)
 
+## Connect Notion {#connect-notion}
+
+Create an internal Notion connection with Read content and Insert content capabilities. Add it as a connection on the original database. In the database’s settings, open Manage data sources and choose Copy data source ID.
+
+In the form’s Integrations tab, choose Notion and enter the connection token and data source ID. Use Send test to create a page titled Forms4Web test. To rotate a token, edit the destination and enter the new token. Leave the token field blank to keep the saved credential.
+
+Each new submission creates a database page. The title uses the form name, and the page body contains the timestamp, submission ID, and form fields. Long responses may be shortened in Notion. The full response and any attached files remain in the form inbox.
+
+Forms4Web retries explicit rate limits for submission delivery. If a request times out or returns an ambiguous error, check the Notion database for the submission ID before manually creating a replacement page.
+
+* [Notion setup guide](<https://bitebrake.com/integrations/notion>)
+
 ## Build a workflow {#build-a-workflow}
 
-For Notion, Airtable, or another service, point the JSON webhook at a workflow engine or server you control. Map only the fields the destination needs and store its credentials in the workflow.
+For Airtable or another service, point the JSON webhook at a workflow engine or server you control. Map only the fields the destination needs and store its credentials in the workflow.
 
 * [Browse integrations](<https://bitebrake.com/integrations>)

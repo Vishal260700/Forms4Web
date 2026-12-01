@@ -323,10 +323,11 @@ export const integrations = [
     text("Choose a receiver", "Use an HTTPS endpoint for your webhook trigger. Put the shared secret, if used by the sender, in your own workflow or deployment settings."),
     text("Validate and route events", "Test the incoming event shape, validate sender information where available, and use the event identifier to prevent duplicate work after retries."),
   ], { icon: "webhooks", details: { article: "/blog/webhooks-connect-any-app" } }),
-  item("notion", "Notion", "Plan a workflow that records selected responses in a Notion database.", "Automation guide", [
-    text("Prepare matching properties", "Create a database with properties for the fields you need, then share it with your own Notion integration or compatible automation connector."),
-    text("Write a test record", "Map the form fields in your workflow. Use a sample response to confirm field values, property types, and page access before processing real entries."),
-  ], { sources: ["https://developers.notion.com/"], icon: "notion" }),
+  item("notion", "Notion", "Send new submissions to a Notion database from your form’s Integrations tab.", "Form integration", [
+    text("Prepare a Notion connection", "Create an internal connection with Read content and Insert content capabilities. Add it as a connection on the original database. Open Manage data sources in the database’s settings and copy the data source ID."),
+    text("Connect and test", "In Forms4Web, open the paid form’s Integrations tab and choose Notion. Enter the internal connection token and data source ID. Use Send test to create a sample page and check that it appears in the database."),
+    text("Find your submissions", "Each new response creates a page. Form fields, the timestamp, and the submission ID appear in the page body. Open the Forms4Web inbox for the full response and any attached files."),
+  ], { sources: ["https://developers.notion.com/guides/connections-and-tokens/internal-connections", "https://developers.notion.com/reference/retrieve-a-data-source"], icon: "notion" }),
   item("airtable", "Airtable", "Plan a workflow that creates structured Airtable records from form responses.", "Automation guide", [
     text("Define the target table", "Set up the required Airtable fields and choose whether values should remain as submitted or follow internal categories."),
     text("Connect a workflow", "Give your own automation connection only the base access it needs. Create a sample record and verify that optional fields are handled as planned."),

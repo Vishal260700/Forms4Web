@@ -8,6 +8,7 @@ import { hasWhiteLabel } from "./billing-entitlements.js";
 import { day, plans } from "./config.js";
 import { allowsCustomNotification, attachmentInboxNotice, renderAutoresponse, renderNotification } from "./notification-layouts.js";
 import { autoresponseContent, effectiveAddresses, savedAddresses } from "./notifications.js";
+import { NotionRateLimitError } from "./notion.js";
 import { htmlEscape, HttpError, id, month } from "./primitives.js";
 import { createSmtpUsage } from "./smtp-usage.js";
 
@@ -295,13 +296,25 @@ export function createDispatch(config, store, googleSheets, formIntegrations, we
     }
     if (job.kind === "webhook") {
       const test = job.submission_id === null ? payload.test : null;
-      const webhook = test ? await formIntegrations.testDelivery(test, job.id) : await formIntegrations.delivery(payload, job.submission_id);
+      const currentDelivery = () => test
+        ? formIntegrations.testDelivery(test, job.id)
+        : formIntegrations.delivery(payload, job.submission_id);
+      const webhook = await currentDelivery();
       if (!webhook) {
         await finish(job, "skipped");
         return;
       }
+      if (webhook.notion) {
+        const canSendNotion = async () => {
+          const current = await currentDelivery();
+          return Boolean(current?.notion && await isActive());
+        };
+        const { status, httpStatus, timedOut } = await formIntegrations.sendNotion(webhook.notion, canSendNotion, Boolean(test));
+        await finish(job, status, test ? (timedOut ? { timedOut } : webhookHttpResult(httpStatus)) : undefined);
+        return;
+      }
       const canSend = test ? async () => {
-        const current = await formIntegrations.testDelivery(test, job.id);
+        const current = await currentDelivery();
         return current?.url === webhook.url && current.signingSecret === webhook.signingSecret && await isActive();
       } : isActive;
       let result;
@@ -464,16 +477,17 @@ export function createDispatch(config, store, googleSheets, formIntegrations, we
       if (!job) return;
       try {
         await deliverWithLease(job);
-      } catch {
+      } catch (error) {
         if ((job.kind === "webhook" && job.submission_id === null) || job.attempts >= maxDeliveryAttempts) {
           await finish(job, "failed");
         } else {
           const now = Date.now();
           const delay = Math.min(day, 60_000 * 2 ** (job.attempts - 1));
+          const retryIn = error instanceof NotionRateLimitError ? error.retryAfterMs : 0;
           await db.prepare(`
             UPDATE dispatch_jobs SET available_at = ?, lease_token = NULL
             WHERE id = ? AND lease_token = ? AND attempts = ? AND available_at > ? AND finished_at IS NULL
-          `).run(now + randomInt(delay, delay + Math.floor(delay / 4)), job.id, job.lease_token, job.attempts, now);
+          `).run(now + Math.max(retryIn, randomInt(delay, delay + Math.floor(delay / 4))), job.id, job.lease_token, job.attempts, now);
         }
       }
     }
