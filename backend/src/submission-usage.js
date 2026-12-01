@@ -8,8 +8,8 @@ export function submissionUsageWindow(asOf = Date.now()) {
   };
 }
 
-export async function readSubmissionUsage(db, workspace, plan) {
-  const window = submissionUsageWindow();
+export async function readSubmissionUsage(db, workspace, plan, asOf) {
+  const window = submissionUsageWindow(asOf);
   const row = await db.prepare("SELECT count FROM usage WHERE workspace = ? AND period = ?").get(workspace, window.period);
   return { ...window, used: row?.count ?? 0, limit: plans[plan].submissions };
 }

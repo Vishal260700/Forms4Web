@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { HttpError } from "./primitives.js";
-import { applicationSchema, archivedFormActivitySchema, demoSubmissionsSchema, detachedGoogleSheetsTabsSchema, openStore, pipelineSchema, smtpUsageSchema, storedPayloads, submissionApiThrottleSchema, telegramConnectionSchema, workspaceIdentitySchema } from "./store.js";
+import { applicationSchema, archivedFormActivitySchema, demoSubmissionsSchema, detachedGoogleSheetsTabsSchema, openStore, pipelineSchema, smtpUsageSchema, storedPayloads, submissionApiThrottleSchema, telegramConnectionSchema, workspaceActivityMinuteSchema, workspaceIdentitySchema } from "./store.js";
 
 const migrationLock = 1_196_991_652;
 const retryable = new Set(["40001", "40P01"]);
@@ -164,6 +164,14 @@ export async function openPostgresStore(config) {
       if (!(await client.query("SELECT 1 FROM forms4web_migrations WHERE version = 11")).rowCount) {
         await client.query(workspaceIdentitySchema.replace(/\bINTEGER\b/g, "BIGINT"));
         await client.query("INSERT INTO forms4web_migrations (version) VALUES (11)");
+      }
+      if (!(await client.query("SELECT 1 FROM forms4web_migrations WHERE version = 12")).rowCount) {
+        await client.query("ALTER TABLE memberships ADD COLUMN IF NOT EXISTS active BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1))");
+        await client.query("INSERT INTO forms4web_migrations (version) VALUES (12)");
+      }
+      if (!(await client.query("SELECT 1 FROM forms4web_migrations WHERE version = 13")).rowCount) {
+        await client.query(workspaceActivityMinuteSchema.replace(/\bINTEGER\b/g, "BIGINT"));
+        await client.query("INSERT INTO forms4web_migrations (version) VALUES (13)");
       }
       await client.query("COMMIT");
     } catch (error) {

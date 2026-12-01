@@ -1,11 +1,13 @@
 import { ArrowDown, ArrowUp, ClipboardList, Copy, Ellipsis, FileText, GripVertical, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { templates } from '../content/catalog.js';
 import { planName } from '../content/plans.js';
 import { productApi, useProductAction, useProductResource } from './api';
 import { useProductDate, ProductButton, ProductCopy, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader } from './components';
+import RecipientPicker from './RecipientPicker';
 import { LinkedEmailsDialog, useLinkedAddresses } from './WorkspaceLinkedEmails';
+import { useFormReorder } from './useFormReorder';
 import './forms-library.css';
 
 const formTypes = {
@@ -67,29 +69,12 @@ function FormRecipients({ recipientEmails, setRecipientEmails, resource, plan, d
 
   const { addresses, recipientLimit } = data;
   return (
-    <fieldset className="product-library-recipients" disabled={disabled}>
-      <legend>Send submissions to <span className="product-library-recipient-count">{recipientEmails.length} / {recipientLimit}</span></legend>
-      {recipientLimit === 1 ? (
-        <select aria-label="Submission recipient" value={recipientEmails[0] ?? ''} onChange={(event) => setRecipientEmails([event.target.value])}>
-          {addresses.map(({ email }) => <option key={email} value={email}>{email}</option>)}
-        </select>
-      ) : (
-        <div className="product-library-recipient-options">
-          {addresses.map(({ email }) => {
-            const selected = recipientEmails.includes(email);
-            return (
-              <label key={email} className="product-checkbox">
-                <input type="checkbox" checked={selected} disabled={!selected && recipientEmails.length >= recipientLimit}
-                  onChange={(event) => setRecipientEmails(event.target.checked ? [...recipientEmails, email] : recipientEmails.filter((entry) => entry !== email))} />
-                <span>{email}</span>
-              </label>
-            );
-          })}
-        </div>
-      )}
+    <>
+      <RecipientPicker label="Send submissions to" addresses={addresses} value={recipientEmails} onChange={setRecipientEmails}
+        limit={recipientLimit} single={recipientLimit === 1} disabled={disabled} onManage={onManage}
+        count={{ used: recipientEmails.length, limit: recipientLimit }} />
       <p className="product-field-hint">The {planName(plan)} plan supports {recipientLimit} {recipientLimit === 1 ? 'recipient' : 'recipients'} per form.</p>
-      {onManage && <ProductButton styleType="text" aria-haspopup="dialog" onClick={onManage}>Manage linked emails</ProductButton>}
-    </fieldset>
+    </>
   );
 }
 
@@ -177,7 +162,19 @@ function ManageFormDialog({ form, operation, error, busy, onClose, onSubmit }) {
 function FormActions({ form, open, busy, setOpen, previous, next, onAction, onMove, canDelete }) {
   const container = useRef(null);
   const trigger = useRef(null);
+  const menu = useRef(null);
+  const openAtEnd = useRef(false);
   const controls = useId();
+
+  function availableItems() {
+    return [...(menu.current?.querySelectorAll('button[role="menuitem"]:not(:disabled)') ?? [])];
+  }
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    availableItems().at(openAtEnd.current ? -1 : 0)?.focus();
+    openAtEnd.current = false;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -198,29 +195,60 @@ function FormActions({ form, open, busy, setOpen, previous, next, onAction, onMo
     onMove(target, placement);
   }
 
+  function keys(event) {
+    const { key } = event;
+    if (!open) {
+      if (busy || event.target !== trigger.current || (key !== 'ArrowDown' && key !== 'ArrowUp')) return;
+      event.preventDefault();
+      openAtEnd.current = key === 'ArrowUp';
+      setOpen(true);
+      return;
+    }
+    if (key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      trigger.current?.focus();
+      setOpen(false);
+      return;
+    }
+    if (key === 'Tab') {
+      trigger.current?.focus();
+      setOpen(false);
+      return;
+    }
+    const items = availableItems();
+    const index = items.indexOf(event.target);
+    let target;
+    if (key === 'ArrowDown') target = items[(index + 1) % items.length];
+    else if (key === 'ArrowUp') target = index <= 0 ? items.at(-1) : items[index - 1];
+    else if (key === 'Home') target = items[0];
+    else if (key === 'End') target = items.at(-1);
+    else if (/^[a-z]$/i.test(key) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const fromNext = [...items.slice(index + 1), ...items.slice(0, index + 1)];
+      target = fromNext.find(item => item.textContent.trimStart().toLowerCase().startsWith(key.toLowerCase()));
+    }
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  }
+
   return (
     <div className="product-library-menu" ref={container}
       onBlur={event => {
         if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
-      onKeyDown={event => {
-        if (!open || event.key !== 'Escape') return;
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        trigger.current?.focus();
-      }}>
-      <button className="product-icon-button" type="button" aria-disabled={busy} aria-expanded={open} aria-controls={open ? controls : undefined}
+      onKeyDown={keys}>
+      <button className="product-icon-button" type="button" aria-haspopup="menu" aria-disabled={busy} aria-expanded={open} aria-controls={open ? controls : undefined}
         aria-label={`More actions for ${form.name}`} ref={trigger} onClick={() => { if (!busy) setOpen(!open); }}><Ellipsis size={20} aria-hidden="true" /></button>
-      {open && <div id={controls} className="product-library-menu-panel">
-        <button type="button" onClick={() => select('star')}><Star size={16} aria-hidden="true" /> {form.starred ? 'Unstar' : 'Star'}</button>
-        <button type="button" onClick={() => select('rename')}><Pencil size={16} aria-hidden="true" /> Rename</button>
-        <button type="button" onClick={() => select('duplicate')}><Copy size={16} aria-hidden="true" /> Duplicate</button>
+      {open && <div id={controls} ref={menu} className="product-library-menu-panel" role="menu" aria-label={`Actions for ${form.name}`}>
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => select('star')}><Star size={16} aria-hidden="true" /> {form.starred ? 'Unstar' : 'Star'}</button>
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => select('rename')}><Pencil size={16} aria-hidden="true" /> Rename</button>
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => select('duplicate')}><Copy size={16} aria-hidden="true" /> Duplicate</button>
         {(previous || next) && <>
-          <button type="button" disabled={!previous} onClick={() => move(previous.id, 'before')}><ArrowUp size={16} aria-hidden="true" /> Move up</button>
-          <button type="button" disabled={!next} onClick={() => move(next.id, 'after')}><ArrowDown size={16} aria-hidden="true" /> Move down</button>
+          <button type="button" role="menuitem" tabIndex={-1} disabled={!previous} onClick={() => move(previous.id, 'before')}><ArrowUp size={16} aria-hidden="true" /> Move up</button>
+          <button type="button" role="menuitem" tabIndex={-1} disabled={!next} onClick={() => move(next.id, 'after')}><ArrowDown size={16} aria-hidden="true" /> Move down</button>
         </>}
-        {canDelete && <button type="button" className="product-library-menu-delete" onClick={() => select('delete')}><Trash2 size={16} aria-hidden="true" /> Delete</button>}
+        {canDelete && <button type="button" role="menuitem" tabIndex={-1} className="product-library-menu-delete" onClick={() => select('delete')}><Trash2 size={16} aria-hidden="true" /> Delete</button>}
       </div>}
     </div>
   );
@@ -237,11 +265,10 @@ export default function FormsLibrary({ session, onChanged }) {
   const [formsOverride, setForms] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [menuId, setMenuId] = useState(null);
-  const [dragging, setDragging] = useState(null);
-  const [dropId, setDropId] = useState(null);
   const [message, setMessage] = useState('');
   const creating = canManage && params.get('new') === 'true';
   const forms = formsOverride ?? resource.data?.forms ?? [];
+  const order = useFormReorder(forms, action.busy, () => setMenuId(null), reorder);
 
   function createDialog(open) {
     const next = new URLSearchParams(params);
@@ -288,9 +315,8 @@ export default function FormsLibrary({ session, onChanged }) {
     else setDialog({ form, operation });
   }
 
-  function reorder(formId, relativeTo, placement) {
+  function reorder(formId, relativeTo, placement, handle) {
     setMenuId(null);
-    stopDragging();
     if (!formId || formId === relativeTo || action.busy) return;
     setMessage('');
     void action.run(async () => {
@@ -299,12 +325,12 @@ export default function FormsLibrary({ session, onChanged }) {
       const position = refreshed.findIndex((entry) => entry.id === formId);
       if (position !== -1) setMessage(`Moved ${refreshed[position].name} to position ${position + 1}.`);
       onChanged();
+      if (handle) window.requestAnimationFrame(() => {
+        if (handle.isConnected && (document.activeElement === document.body || document.activeElement === handle)) {
+          handle.focus({ preventScroll: true });
+        }
+      });
     });
-  }
-
-  function stopDragging() {
-    setDragging(null);
-    setDropId(null);
   }
 
   const add = canManage ? <ProductButton onClick={() => createDialog(true)}><Plus size={19} aria-hidden="true" /> New form</ProductButton> : null;
@@ -318,7 +344,11 @@ export default function FormsLibrary({ session, onChanged }) {
       {resource.data && (forms.length ? (
         <section className="product-panel product-library-panel" aria-labelledby="product-library-heading">
           <div className="product-library-heading"><h2 id="product-library-heading">All forms</h2><span className="product-pill">{forms.length.toLocaleString()}</span></div>
-          <table className="product-library-table" role="table" aria-labelledby="product-library-heading">
+          {canManage && forms.length > 1 && <>
+            <p id={order.helpId} className="product-library-screen-reader">Drag the handle or press Space to pick up a form. Use the arrow keys to move it, Space to drop it, or Escape to cancel.</p>
+            <div role="status" className="product-library-screen-reader">{order.announcement}</div>
+          </>}
+          <table className="product-library-table" ref={order.table} role="table" aria-labelledby="product-library-heading">
             <thead role="rowgroup"><tr role="row">
               <th role="columnheader" scope="col">Form name</th>
               <th role="columnheader" scope="col">Created</th>
@@ -328,30 +358,13 @@ export default function FormsLibrary({ session, onChanged }) {
             </tr></thead>
             <tbody role="rowgroup">
               {forms.map((form, index) => (
-                <tr role="row" key={form.id} data-drop-target={dropId === form.id || undefined}
-                  onDragOver={(event) => {
-                    if (!dragging || dragging === form.id) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = 'move';
-                    setDropId(form.id);
-                  }}
-                  onDrop={(event) => {
-                    if (!dragging || dragging === form.id) return;
-                    event.preventDefault();
-                    const box = event.currentTarget.getBoundingClientRect();
-                    reorder(dragging, form.id, event.clientY < (box.top + box.bottom) / 2 ? 'before' : 'after');
-                  }}>
+                <tr role="row" key={form.id} data-form-row={form.id}
+                  data-dragging={order.preview?.id === form.id || undefined}
+                  data-drop-target={order.preview?.target?.id === form.id ? order.preview.target.placement : undefined}>
                   <th role="rowheader" scope="row" className="product-library-table-name">
                     <div className="product-library-identity">
-                      {canManage && forms.length > 1 && <span className="product-library-drag" aria-hidden="true" title="Drag to reorder"
-                        draggable={!action.busy}
-                        onDragStart={(event) => {
-                          event.dataTransfer.effectAllowed = 'move';
-                          event.dataTransfer.setData('text/plain', form.id);
-                          setMenuId(null);
-                          setDragging(form.id);
-                        }}
-                        onDragEnd={stopDragging}><GripVertical size={18} /></span>}
+                      {canManage && forms.length > 1 && <button className="product-library-drag" type="button" title="Reorder form"
+                        {...order.handleProps(form, index)}><GripVertical size={18} aria-hidden="true" /></button>}
                       <span className="product-icon-tile" data-color="lavender"><FileText size={19} aria-hidden="true" /></span>
                       <div>
                         <Link className="product-record-link" to={`/app/forms/${form.id}/submissions`}>{form.name}</Link>

@@ -313,10 +313,10 @@ export function createDispatch(config, store, googleSheets, formIntegrations, we
         await finish(job, status, test ? (timedOut ? { timedOut } : webhookHttpResult(httpStatus)) : undefined);
         return;
       }
-      const canSend = test ? async () => {
+      const canSend = async () => {
         const current = await currentDelivery();
         return current?.url === webhook.url && current.signingSecret === webhook.signingSecret && await isActive();
-      } : isActive;
+      };
       let result;
       try {
         result = await webhookSend(webhook, canSend);

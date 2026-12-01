@@ -4,14 +4,14 @@ import { Link } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
 import { planName } from '../content/plans.js';
 import { useProductResource } from './api';
-import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate, useProductTimeZone } from './components';
 import './workspace-dashboard.css';
 
+// Activity buckets are already local calendar dates. Keep their labels on those dates.
 const monthName = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone: 'UTC' });
 const longMonthName = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeZone: 'UTC' });
-const resetDate = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', timeZone: 'UTC' });
 const overviewDate = { dateStyle: 'medium' };
 const wholeNumber = new Intl.NumberFormat();
 const activityRefreshInterval = 15_000;
@@ -112,21 +112,23 @@ function ActivityChart({ points, range, daily }) {
           ))}
         </div>
       </div>
-      <details className="workspace-chart-data">
-        <summary>{daily ? 'View daily totals' : 'View monthly totals'}</summary>
-        <table>
-          <thead><tr><th scope="col">{daily ? 'Date' : 'Month'}</th><th scope="col">Submissions</th><th scope="col">Spam blocked</th></tr></thead>
-          <tbody>{points.map(({ key, date, submissions, spam }) => <tr key={key}><th scope="row">{longBucketName.format(date)}</th><td>{wholeNumber.format(submissions)}</td><td>{wholeNumber.format(spam)}</td></tr>)}</tbody>
-        </table>
-      </details>
+      {daily && (
+        <details className="workspace-chart-data">
+          <summary>View daily totals</summary>
+          <table>
+            <thead><tr><th scope="col">Date</th><th scope="col">Submissions</th><th scope="col">Spam blocked</th></tr></thead>
+            <tbody>{points.map(({ key, date, submissions, spam }) => <tr key={key}><th scope="row">{longBucketName.format(date)}</th><td>{wholeNumber.format(submissions)}</td><td>{wholeNumber.format(spam)}</td></tr>)}</tbody>
+          </table>
+        </details>
+      )}
     </>
   );
 }
 
-function SubmissionActivity({ history, period, workspaceId }) {
+function SubmissionActivity({ history, period, workspaceId, timeZone }) {
   const [range, setRange] = useState('12m');
   const { days, months } = historyRanges.find(option => option.value === range);
-  const daily = useProductResource(days ? `/dashboard/activity?${new URLSearchParams({ days, workspace: workspaceId })}` : null, workspaceId, activityRefreshInterval);
+  const daily = useProductResource(days ? `/dashboard/activity?${new URLSearchParams({ days, workspace: workspaceId, timeZone })}` : null, workspaceId, activityRefreshInterval);
   const points = days ? daily.data && dayBuckets(daily.data, days) : monthBuckets(history, months, period);
   return (
     <section className="product-panel workspace-activity" aria-labelledby="workspace-activity-title">
@@ -146,18 +148,19 @@ function SubmissionActivity({ history, period, workspaceId }) {
   );
 }
 
-function DashboardStats({ workspace, totals }) {
-  const usage = totals?.usage ?? workspace.submissionUsage;
-  const used = usage?.used ?? workspace.submissionsUsed ?? 0;
-  const limit = usage?.limit ?? workspace.submissionLimit;
+function DashboardStats({ workspace, totals, formCount }) {
+  const used = totals?.usage?.used ?? workspace.submissionUsage?.used ?? workspace.submissionsUsed ?? 0;
   return (
     <div className="product-summary workspace-dashboard-stats">
+      <section className="product-stat" data-color="blue">
+        <span className="product-icon-tile"><ClipboardList size={20} aria-hidden="true" /></span>
+        <h2>Forms</h2>
+        <strong>{formCount === undefined ? '—' : wholeNumber.format(formCount)}</strong>
+      </section>
       <section className="product-stat" data-color="lavender">
         <span className="product-icon-tile"><Inbox size={20} aria-hidden="true" /></span>
         <h2>Submissions this month</h2>
-        <strong>{wholeNumber.format(used)}<small> / {wholeNumber.format(limit)}</small></strong>
-        <progress value={Math.min(used, limit)} max={limit} aria-label="Monthly submissions used" />
-        {usage?.resetsAt && <p>Resets <time dateTime={usage.resetsAt}>{resetDate.format(new Date(usage.resetsAt))}</time></p>}
+        <strong>{wholeNumber.format(used)}</strong>
       </section>
       <section className="product-stat" data-color="mint">
         <span className="product-icon-tile"><FileText size={20} aria-hidden="true" /></span>
@@ -166,7 +169,7 @@ function DashboardStats({ workspace, totals }) {
       </section>
       <section className="product-stat" data-color="gold">
         <span className="product-icon-tile"><ShieldAlert size={20} aria-hidden="true" /></span>
-        <h2>Total spam blocked</h2>
+        <h2>Spam blocked</h2>
         <strong>{totals ? wholeNumber.format(totals.totalSpam) : '—'}</strong>
       </section>
     </div>
@@ -175,18 +178,24 @@ function DashboardStats({ workspace, totals }) {
 
 export default function WorkspaceDashboard({ workspace, formsResource }) {
   const productDate = useProductDate(overviewDate);
-  const analytics = useProductResource(`/dashboard?${new URLSearchParams({ workspace: workspace.id, include: 'overview' })}`, workspace.id, activityRefreshInterval);
+  const timeZone = useProductTimeZone();
+  const analytics = useProductResource(`/dashboard?${new URLSearchParams({ workspace: workspace.id, include: 'overview', timeZone })}`, workspace.id, activityRefreshInterval);
   const sessionChanged = analytics.error?.status === 401 || analytics.error?.status === 409;
-  const forms = sessionChanged ? undefined : analytics.data?.forms ?? formsResource.data?.forms;
+  const allForms = sessionChanged ? undefined : formsResource.data?.forms;
+  const forms = sessionChanged ? undefined : analytics.data?.forms ?? allForms;
   const canManage = workspace.canManageForms;
   const newForm = canManage ? <ProductLink to="/app/forms?new=true"><Plus size={19} aria-hidden="true" /> New form</ProductLink> : null;
   return (
     <div className="workspace-dashboard">
-      <ProductSectionHeader title="Dashboard" action={newForm}>Track form activity and your workspace’s monthly usage.</ProductSectionHeader>
-      <DashboardStats workspace={workspace} totals={analytics.data} />
+      <ProductSectionHeader title="Dashboard">Track form activity and your workspace’s monthly usage.</ProductSectionHeader>
+      <DashboardStats workspace={workspace} totals={analytics.data} formCount={allForms?.length} />
       {analytics.loading && <ProductLoading label="Loading submission history…" />}
       {analytics.error && <section className="product-panel"><ProductNotice error={analytics.error} /><ProductButton styleType="secondary" onClick={analytics.reload}>Reload activity</ProductButton></section>}
-      {analytics.data && <SubmissionActivity history={analytics.data.activity} period={analytics.data.usage?.period ?? workspace.submissionUsage?.period} workspaceId={workspace.id} />}
+      {analytics.data && <SubmissionActivity history={analytics.data.activity} period={analytics.data.activityPeriod} workspaceId={workspace.id} timeZone={timeZone} />}
+      <section className="product-panel workspace-dashboard-links">
+        <h2>Quick links</h2>
+        <ul>{quickLinks.map(({ to, title, icon: Icon }) => <li key={to}><ProviderLink to={to}><Icon size={17} aria-hidden="true" /><span>{title}</span><ChevronRight size={15} aria-hidden="true" /></ProviderLink></li>)}</ul>
+      </section>
       <div className="workspace-dashboard-grid">
         <section className="product-panel product-form-list workspace-dashboard-forms" aria-labelledby="dashboard-forms-title">
           <div className="product-panel-heading"><h2 id="dashboard-forms-title">Forms overview</h2><ProductLink styleType="secondary" to="/app/forms">View all forms <ChevronRight size={16} aria-hidden="true" /></ProductLink></div>
@@ -211,17 +220,11 @@ export default function WorkspaceDashboard({ workspace, formsResource }) {
             </ul>
           ) : <ProductEmpty icon={ClipboardList} heading={canManage ? 'Create your first form' : 'No forms in this workspace'} action={newForm}>Connected forms will appear here.</ProductEmpty>)}
         </section>
-        <div>
-          <section className="product-panel workspace-dashboard-billing">
-            <span className="product-icon-tile" data-color="gold"><CreditCard size={20} aria-hidden="true" /></span>
-            <div><h2>Billing</h2><p>Current plan <strong>{planName(workspace.plan)}</strong></p></div>
-            <ProductLink styleType="secondary" to="/app/billing">Manage billing</ProductLink>
-          </section>
-          <section className="product-panel workspace-dashboard-links">
-            <h2>Quick links</h2>
-            <ul>{quickLinks.map(({ to, title, icon: Icon }) => <li key={to}><ProviderLink to={to}><Icon size={17} aria-hidden="true" /><span>{title}</span><ChevronRight size={15} aria-hidden="true" /></ProviderLink></li>)}</ul>
-          </section>
-        </div>
+        <section className="product-panel workspace-dashboard-billing">
+          <span className="product-icon-tile" data-color="gold"><CreditCard size={20} aria-hidden="true" /></span>
+          <div><h2>Billing</h2><p>Current plan <strong>{planName(workspace.plan)}</strong></p></div>
+          <ProductLink styleType="secondary" to="/app/billing">Manage billing</ProductLink>
+        </section>
       </div>
     </div>
   );

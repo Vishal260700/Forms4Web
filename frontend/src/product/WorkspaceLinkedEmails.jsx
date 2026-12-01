@@ -1,4 +1,4 @@
-import { BadgeCheck, Clock, Mail, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { planName } from '../content/plans';
 import { productApi, useProductAction, useProductResource } from './api';
@@ -116,37 +116,38 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
     setNotice(message);
   }
 
-  const capacity = data && <p>{occupied.toLocaleString()} of {data.linkedLimit.toLocaleString()} linked email slots in use</p>;
-  const add = canManage && data && !full && <ProductButton aria-haspopup="dialog" onClick={() => setDialog({})}><Plus size={17} aria-hidden="true" /> Link an email</ProductButton>;
-  const list = <>
+  const content = <>
     {!canManage && <p className="product-inline-note">The workspace owner manages linked addresses.</p>}
+    {data && <div className="linked-emails-toolbar">
+      <p>{occupied.toLocaleString()} of {data.linkedLimit.toLocaleString()} linked email slots in use</p>
+      {canManage && !full && <ProductButton aria-haspopup="dialog" onClick={() => setDialog({})}><Plus size={17} aria-hidden="true" /> Add email</ProductButton>}
+    </div>}
     {loading && <ProductLoading label="Loading linked addresses…" />}
     <ProductNotice error={error}>{notice}</ProductNotice>
     {error && <ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton>}
     {data && (
       <>
-        <ul className="product-team-list product-account-list">
-          {data.addresses.map(address => (
-            <li key={address.email}>
-              <span className="product-icon-tile" data-color="mint"><BadgeCheck size={19} aria-hidden="true" /></span>
-              <div className="product-row-grow">
-                <strong>{address.email}</strong>
-                <small>{address.email === data.defaultEmail ? 'Primary email' : address.member ? 'Team member' : 'Verified'}</small>
-              </div>
-              {!address.member && <RemoveAddress address={address.email} onChange={changed} />}
-            </li>
-          ))}
-          {data.pending.map(address => (
-            <li key={address.email}>
-              <span className="product-icon-tile" data-color="gold"><Clock size={19} aria-hidden="true" /></span>
-              <div className="product-row-grow"><strong>{address.email}</strong><small>Verification pending</small></div>
-              <div className="product-actions">
-                <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => setDialog({ email: address.email })}>Enter code</ProductButton>
-                <RemoveAddress address={address.email} pending onChange={changed} />
-              </div>
-            </li>
-          ))}
-        </ul>
+        <div className="workspace-table-wrap" role="region" aria-label="Email table" tabIndex={0}>
+          <table className="workspace-table linked-emails-table" aria-label="Recipient addresses">
+            <thead><tr><th scope="col">Email</th><th scope="col">Status</th>{canManage && <th scope="col">Actions</th>}</tr></thead>
+            <tbody>
+              {data.addresses.map(address => <tr key={address.email}>
+                <th scope="row">{address.email}<small>{address.email === data.defaultEmail ? 'Primary email' : address.member ? 'Team member' : 'Linked email'}</small></th>
+                <td><span className="product-pill" data-state="good">Verified</span></td>
+                {canManage && <td>{!address.member && <RemoveAddress address={address.email} onChange={changed} />}</td>}
+              </tr>)}
+              {data.pending.map(address => <tr key={address.email}>
+                <th scope="row">{address.email}</th>
+                <td><span className="product-pill linked-email-pending">Pending verification</span></td>
+                {canManage && <td><div className="product-actions">
+                  <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => setDialog({ email: address.email })}>Enter code</ProductButton>
+                  <RemoveAddress address={address.email} pending onChange={changed} />
+                </div></td>}
+              </tr>)}
+              {!data.addresses.length && !data.pending.length && <tr><td className="workspace-table-empty" colSpan={canManage ? 3 : 2}>No recipient addresses.</td></tr>}
+            </tbody>
+          </table>
+        </div>
         {full && <div className="product-workspace-callout">
           <p>You’ve reached the linked-email limit on the {planName(session.workspace.plan)} plan.</p>
           <UpgradeFeatureButton feature="linked-emails" />
@@ -156,7 +157,7 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
   </>;
 
   return <>
-    {children({ capacity, add, list })}
+    {children(content)}
     {dialog && <LinkAddressDialog pending={dialog.email} onChange={changed} onClose={() => setDialog(null)} />}
   </>;
 }
@@ -164,29 +165,22 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
 export function LinkedEmailsPage({ session }) {
   const resource = useLinkedAddresses(session.workspace.role === 'owner' ? session.workspace.id : null);
   return <LinkedEmailManager session={session} resource={resource} onChange={resource.update}>
-    {({ capacity, add, list }) => <>
-      <ProductSectionHeader title="Linked emails" action={add}>
+    {content => <>
+      <ProductSectionHeader title="Linked emails">
         Manage which addresses can receive form submissions in {session.workspace.name}.
       </ProductSectionHeader>
-      <section className="product-panel">
-        <div className="product-panel-heading">
-          <div><h2>Recipient addresses</h2>{capacity}</div>
-          <span className="product-icon-tile" data-color="lavender"><Mail size={21} aria-hidden="true" /></span>
-        </div>
-        {list}
-      </section>
+      {content}
     </>}
   </LinkedEmailManager>;
 }
 
 export function LinkedEmailsDialog({ session, resource, onChange, onClose }) {
   return <LinkedEmailManager session={session} resource={resource} onChange={onChange}>
-    {({ capacity, add, list }) => <WorkspaceDialog title="Manage linked emails" onClose={onClose}
+    {content => <WorkspaceDialog title="Manage linked emails" onClose={onClose}
       description="Verify an address to make it available as a recipient for this form.">
       {close => <>
-        <div className="product-panel-heading">{capacity}{add}</div>
-        {list}
-        <div className="product-actions"><ProductButton styleType="secondary" onClick={close}>Done</ProductButton></div>
+        {content}
+        <div className="product-actions linked-emails-dialog-actions"><ProductButton styleType="secondary" onClick={close}>Done</ProductButton></div>
       </>}
     </WorkspaceDialog>}
   </LinkedEmailManager>;

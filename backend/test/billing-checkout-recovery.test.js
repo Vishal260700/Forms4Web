@@ -101,7 +101,7 @@ async function checkoutTest(t) {
 }
 
 test("checkout previews configured recurring prices and validates the amount and currency before opening Stripe", async t => {
-  const { call, signIn, creates, priceReads, overrides, db } = await checkoutTest(t);
+  const { call, signIn, pending, creates, priceReads, overrides, db } = await checkoutTest(t);
   const owner = await signIn("checkout-prices@example.test");
   const member = await signIn("checkout-prices-member@example.test");
   const path = "/billing/checkout/prices?workspace=" + owner.workspace;
@@ -145,6 +145,12 @@ test("checkout previews configured recurring prices and validates the amount and
   assert.deepEqual(creates[0].line_items, [{ price: "price_pro_month", quantity: 1 }, { price: "price_seat_month", quantity: 2 }]);
   assert.deepEqual((await checkout(139900)).body, accepted.body);
   assert.equal(creates.length, 1);
+  const beforeRecovery = priceReads.length;
+  assert.deepEqual((await pending(owner)).body.selection, {
+    plan: "pro", interval: "month", whiteLabel: false, capacityPacks: { seats: 2 },
+    quote: { subtotal: 139900, currency: "inr" },
+  });
+  assert.equal(priceReads.length, beforeRecovery);
 });
 
 test("owners can continue or discard a pending checkout and select a different plan", async t => {
@@ -157,8 +163,9 @@ test("owners can continue or discard a pending checkout and select a different p
   const original = await start(owner);
   assert.equal(original.status, 200);
   assert.equal((await start(owner, "business", "year")).status, 409);
-  const { reference } = (await pending(owner)).body;
+  const { reference, selection } = (await pending(owner)).body;
   assert.match(reference, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(selection, { plan: "pro", interval: "month", whiteLabel: false, capacityPacks: {} });
   assert.deepEqual((await pending(member)).body, { reference: null });
   assert.equal((await recover(member, reference)).status, 409);
   db.prepare("INSERT INTO memberships (workspace, user_id, role) VALUES (?, ?, 'member')").run(owner.workspace, member.user);
@@ -180,6 +187,26 @@ test("owners can continue or discard a pending checkout and select a different p
   assert.equal(current.line_items[0].price, "price_business_year");
   assert.equal((await recover(owner, reference)).status, 409);
   assert.equal(current.status, "open");
+});
+
+test("checkout recovery describes historical add-on selections and tolerates unmapped price IDs", async t => {
+  const { signIn, pending, start, recover, db, attempts } = await checkoutTest(t);
+  const owner = await signIn("older-selection@example.test");
+  assert.equal((await start(owner, "business", "year")).status, 200);
+  const { reference } = (await pending(owner)).body;
+  const save = lines => db.prepare("UPDATE workspaces SET checkout_price = ? WHERE id = ?").run(JSON.stringify(lines), owner.workspace);
+  save(["price_business_year", "price_seat_year"]);
+  assert.deepEqual((await pending(owner)).body, {
+    reference, selection: { plan: "business", interval: "year", whiteLabel: false, capacityPacks: { seats: 1 } },
+  });
+  save([{ price: "price_business_year", quantity: 1 }, { price: "price_seat_year", quantity: 3 }]);
+  assert.deepEqual((await pending(owner)).body.selection.capacityPacks, { seats: 3 });
+  save([{ price: "price_business_year", quantity: 1 }, { price: "price_seat_month", quantity: 2 }]);
+  assert.deepEqual((await pending(owner)).body, { reference });
+  save(["price_unconfigured_year"]);
+  assert.deepEqual((await pending(owner)).body, { reference });
+  assert.deepEqual(attempts, []);
+  assert.equal((await recover(owner, reference, "resume")).status, 200);
 });
 
 test("discard verifies the provider session and keeps a payment that wins the expiry race", async t => {

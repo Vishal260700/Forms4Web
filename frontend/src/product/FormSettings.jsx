@@ -1,6 +1,6 @@
-import { Globe, KeyRound, Reply, Settings2, ShieldCheck, SlidersHorizontal, TriangleAlert } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { ChevronDown, Globe, KeyRound, Reply, Settings2, ShieldCheck, SlidersHorizontal, TriangleAlert } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductLoading, ProductNotice } from './components';
 import FormNotifications from './FormNotifications';
@@ -52,10 +52,59 @@ function SettingsSection({ section, icon: Icon, color, children, description }) 
   return <section className="product-panel form-settings-panel" id={`form-settings-${section}`} aria-labelledby={`form-settings-heading-${section}`}>
     <header className="form-settings-heading">
       <span className="form-feature-icon" data-color={color}><Icon size={21} aria-hidden="true" /></span>
-      <div><h2 id={`form-settings-heading-${section}`}>{title}</h2><p>{description}</p></div>
+      <div><h2 id={`form-settings-heading-${section}`} tabIndex={-1}>{title}</h2><p>{description}</p></div>
     </header>
     {children}
   </section>;
+}
+
+function SettingsNavigation({ owner }) {
+  const location = useLocation();
+  const picker = useRef(null);
+  const summary = useRef(null);
+  const choices = sections.filter(([id]) => owner || id !== 'danger');
+  const destination = choices.find(([id]) => location.hash === `#form-settings-${id}`);
+  const [current, label] = destination ?? choices[0];
+
+  useEffect(() => {
+    picker.current.open = false;
+    if (!destination) return;
+    // Wait until the workspace shell has handled focus for this navigation.
+    const frame = requestAnimationFrame(() => {
+      const section = document.getElementById(`form-settings-${destination[0]}`);
+      section?.querySelector('h2')?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [destination, location.key]);
+
+  const links = <ul>{choices.map(([id, title]) => <li key={id}>
+    <Link to={{ search: location.search, hash: `#form-settings-${id}` }} aria-current={id === current ? 'location' : undefined}>{title}</Link>
+  </li>)}</ul>;
+
+  return <nav className="product-panel form-settings-sidebar" aria-label="Settings sections">
+    <div className="form-settings-section-list">
+      <h2><Settings2 size={17} aria-hidden="true" /> On this page</h2>
+      {links}
+    </div>
+    <details className="form-settings-picker" ref={picker} onToggle={event => {
+      if (!event.currentTarget.open) return;
+      const menu = event.currentTarget.querySelector('ul');
+      if (menu.getBoundingClientRect().bottom > document.documentElement.clientHeight) {
+        summary.current.scrollIntoView({ block: 'start', behavior: 'instant' });
+      }
+    }} onKeyDown={event => {
+      if (event.key !== 'Escape' || !picker.current.open) return;
+      event.preventDefault();
+      picker.current.open = false;
+      summary.current.focus();
+    }} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+    }}>
+      <summary ref={summary}><Settings2 size={17} aria-hidden="true" /><span>{label}</span><ChevronDown size={17} aria-hidden="true" /></summary>
+      {links}
+    </details>
+  </nav>;
 }
 
 function FormDetails({ form, onForm }) {
@@ -167,6 +216,7 @@ function FormSecurity({ form, session, onForm }) {
 }
 
 function FormAutoresponder({ form, session, onForm }) {
+  const { search } = useLocation();
   const canCustomize = ['pro', 'business'].includes(session.workspace.plan);
   const hasCaptcha = form.captchaProvider && form.captchaProvider !== 'none';
   const [enabled, setEnabled] = useState(Boolean(form.autoresponseMessage));
@@ -194,7 +244,7 @@ function FormAutoresponder({ form, session, onForm }) {
     {!canCustomize ? <div className="form-settings-locked"><p>Customize the reply message, subject, and sender your visitors see.</p><UpgradeFeatureButton feature="autoresponder">Unlock automatic replies</UpgradeFeatureButton></div> : <>
       <ProductNotice error={error}>{notice}</ProductNotice>
       {!session.capabilities?.email && <p className="product-inline-note">This deployment saves your settings. Sending starts once SMTP is configured.</p>}
-      {!hasCaptcha && <p className="product-inline-note"><a href="#form-settings-security">Set up CAPTCHA</a> before enabling automatic replies.</p>}
+      {!hasCaptcha && <p className="product-inline-note"><Link to={{ search, hash: '#form-settings-security' }}>Set up CAPTCHA</Link> before enabling automatic replies.</p>}
       <form className="product-fields" onSubmit={event => {
         event.preventDefault();
         void save(values(event.currentTarget));
@@ -402,10 +452,7 @@ export default function FormSettings({ form, session, onForm, onChanged }) {
   }
 
   return <div className="form-settings-layout">
-    <nav className="product-panel form-settings-sidebar" aria-label="Settings sections">
-      <h2><Settings2 size={17} aria-hidden="true" /> On this page</h2>
-      <ul>{sections.filter(([id]) => owner || id !== 'danger').map(([id, label]) => <li key={id}><a href={`#form-settings-${id}`}>{label}</a></li>)}</ul>
-    </nav>
+    <SettingsNavigation owner={owner} />
     <div className="form-settings-panels">
       <FormDetails form={form} onForm={update} />
       <FormNotifications form={form} session={session} onForm={update} />

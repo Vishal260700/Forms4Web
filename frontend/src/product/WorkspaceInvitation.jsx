@@ -1,6 +1,6 @@
 import { useNavigate, useParams } from 'react-router-dom';
 import { productApi, useProductAction, useProductResource } from './api';
-import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader } from './components';
+import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import { closeWorkspaceUserJot } from './WorkspaceUserJot';
 
 export default function WorkspaceInvitation({ session, onSession }) {
@@ -10,6 +10,8 @@ export default function WorkspaceInvitation({ session, onSession }) {
   const workspace = session.workspaces.find(item => item.id === id);
   const invitation = useProductResource(workspace ? null : `/workspace/invitations/${encodeURIComponent(id)}`);
   const canOpen = workspace || invitation.data?.accepted;
+  const expiresAt = invitation.data?.expiresAt;
+  const formatDate = useProductDate();
 
   function openWorkspace() {
     void run(async () => {
@@ -36,6 +38,7 @@ export default function WorkspaceInvitation({ session, onSession }) {
     </ProductSectionHeader>
     <section className="product-panel">
       <p>Signed in as <strong>{session.user.email}</strong>.</p>
+      {expiresAt && !canOpen && <p className="product-field-hint">Invitation expires <time dateTime={expiresAt}>{formatDate(expiresAt)}</time>.</p>}
       {invitation.loading && <ProductLoading label="Checking invitation…" />}
       <ProductNotice error={error ?? invitation.error} />
       <div className="product-actions">

@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowRight, BookOpen, Check, Code2, Inbox, Plug, Send, Settings } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, Code2, Inbox, Plug, Send, Settings } from 'lucide-react';
 import { useState } from 'react';
 import FormInbox from './FormInbox';
 import FormIntegrations from './FormIntegrations';
 import FormSettings from './FormSettings';
+import InstallationCode from './InstallationCode';
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { templates } from '../content/catalog.js';
 import { apiOrigin } from '../public-origin.js';
@@ -71,6 +72,7 @@ function TestSubmission({ form, canManage, onChanged }) {
 function FormSetup({ form, session, onChanged, template }) {
   const templateSource = template?.sections.find(section => section.code)?.code;
   const uploadTemplate = template?.slug === 'javascript-file-upload-form';
+  const [examplesOpen, setExamplesOpen] = useState(Boolean(templateSource));
   const [language, setLanguage] = useState(templateSource ? 'template' : 'html');
   const [includeFiles, setIncludeFiles] = useState(false);
   const [keyInAction, setKeyInAction] = useState(false);
@@ -88,7 +90,7 @@ function FormSetup({ form, session, onChanged, template }) {
   const owner = session.workspace.role === 'owner';
   const canManage = session.workspace.canManageForms;
   const nextSteps = [
-    ...(canManage ? [{ tab: 'settings', icon: Settings, title: 'Configure delivery', description: 'Choose recipients and set up spam protection.' }] : []),
+    ...(canManage ? [{ tab: 'settings', hash: '#form-settings-email', icon: Settings, title: 'Configure delivery', description: 'Choose recipients and customize submission emails.' }] : []),
     { tab: 'submissions', icon: Inbox, title: 'Open submissions', description: 'Review, filter, and export the entries your form collects.' },
     ...(canManage ? [{ tab: 'integrations', icon: Plug, title: 'Connect an integration', description: 'Send submissions to a spreadsheet, channel, or webhook.' }] : []),
   ];
@@ -107,40 +109,40 @@ function FormSetup({ form, session, onChanged, template }) {
         <div className="product-access-key"><code>{form.accessKey}</code><ProductCopy value={form.accessKey} label="Copy key" /></div>
       </section>
       <div className="product-compose-grid">
-        <section className="product-panel product-install-panel">
-          <h2>Install on your website</h2>
-          <p>Paste the example into a page and style the fields to match your site.</p>
-          <div className="product-install-method">
-            <div className="product-segmented" role="group" aria-label="Access key placement">
-              <button type="button" aria-pressed={!keyInAction} onClick={() => setKeyInAction(false)}>Hidden field</button>
-              <button type="button" aria-pressed={keyInAction} onClick={() => setKeyInAction(true)}>Form action URL</button>
+        <details className="product-panel product-install-panel installation-examples" open={examplesOpen}
+          onToggle={event => setExamplesOpen(event.currentTarget.open)}>
+          <summary>
+            <span className="installation-examples-summary">
+              <strong>Implementation examples</strong>
+              <small>Choose and copy a snippet for your website.</small>
+            </span>
+            <ChevronDown size={20} aria-hidden="true" />
+          </summary>
+          {examplesOpen && <>
+            <div className="product-install-method">
+              <div className="product-segmented" role="group" aria-label="Access key placement">
+                <button type="button" aria-pressed={!keyInAction} onClick={() => setKeyInAction(false)}>Hidden field</button>
+                <button type="button" aria-pressed={keyInAction} onClick={() => setKeyInAction(true)}>Form action URL</button>
+              </div>
+              <p className="product-field-hint">{keyInAction ? 'Set your form method to POST and paste this URL into its action setting.' : 'Choose Form action URL if your website builder cannot add a hidden field.'}</p>
+              {keyInAction && <div className="product-access-key"><code aria-label="Form action URL">{actionUrl}</code><ProductCopy value={actionUrl} label="Copy action URL" /></div>}
             </div>
-            <p className="product-field-hint">{keyInAction ? 'Set your form method to POST and paste this URL into its action setting.' : 'Choose Form action URL if your website builder cannot add a hidden field.'}</p>
-            {keyInAction && <div className="product-access-key"><code aria-label="Form action URL">{actionUrl}</code><ProductCopy value={actionUrl} label="Copy action URL" /></div>}
-          </div>
-          {captcha && !form.captchaSiteKey && <p className="product-inline-note">Replace <code>YOUR_SITE_KEY</code> with the public site key for {captcha.title}.</p>}
-          {captcha && form.captchaSiteKey && <p className="product-inline-note">This example includes your public {captcha.title} site key.</p>}
-          {selected === 'template' && templateSource.includes('type="file"') && !attachments && <p className="product-inline-note">This template requires a plan that accepts file attachments.</p>}
-          {selected !== 'template' && selected !== 'upload' && attachments && <label className="product-checkbox product-attachment-option"><input type="checkbox" checked={includeFiles} onChange={(event) => setIncludeFiles(event.target.checked)} /> Include a file field</label>}
-          {owner && !attachments && <UpgradeFeatureButton feature="attachments" styleType="text">Add file uploads</UpgradeFeatureButton>}
-          <div className="product-install-tools">
-            <div className="product-segmented" role="group" aria-label="Code language">
-              {allowedExamples.map(({ id, label }) => (
-                <button key={id} type="button" aria-pressed={selected === id} onClick={() => setLanguage(id)}>{label}</button>
-              ))}
-            </div>
-            <ProductCopy value={examples[selected]} label="Copy code" />
-          </div>
-          <pre className="product-code" tabIndex={0} aria-label="Form installation code"><code>{examples[selected]}</code></pre>
-        </section>
+            {captcha && !form.captchaSiteKey && <p className="product-inline-note">Replace <code>YOUR_SITE_KEY</code> with the public site key for {captcha.title}.</p>}
+            {captcha && form.captchaSiteKey && <p className="product-inline-note">This example includes your public {captcha.title} site key.</p>}
+            {selected === 'template' && templateSource.includes('type="file"') && !attachments && <p className="product-inline-note">This template requires a plan that accepts file attachments.</p>}
+            {selected !== 'template' && selected !== 'upload' && attachments && <label className="product-checkbox product-attachment-option"><input type="checkbox" checked={includeFiles} onChange={(event) => setIncludeFiles(event.target.checked)} /> Include a file field</label>}
+            {owner && !attachments && <UpgradeFeatureButton feature="attachments" styleType="text">Add file uploads</UpgradeFeatureButton>}
+            <InstallationCode options={allowedExamples} selected={selected} onSelect={setLanguage} code={examples[selected]} />
+          </>}
+        </details>
         <TestSubmission form={form} canManage={canManage} onChanged={onChanged} />
       </div>
       <div className="product-compose-grid">
         <section className="product-panel">
           <h2>Next steps</h2>
           <ul className="form-setup-next">
-            {nextSteps.map(({ tab, icon: Icon, title, description }) => <li key={tab}>
-              <Link to={formUrl(form, tab)}>
+            {nextSteps.map(({ tab, hash, icon: Icon, title, description }) => <li key={tab}>
+              <Link to={{ pathname: formUrl(form, tab), hash }}>
                 <span className="product-icon-tile"><Icon size={19} aria-hidden="true" /></span>
                 <span><strong>{title}</strong><small>{description}</small></span>
                 <ArrowRight size={17} aria-hidden="true" />

@@ -41,8 +41,10 @@ test("SQLite cutover verifies encryption, queues, quota and sequences before com
   const savedLayout = source.pack(layout);
   source.transaction(() => {
     source.db.prepare("INSERT INTO users (id, email, created_at) VALUES ('u', 'u@example.test', ?)").run(createdAt);
+    source.db.prepare("INSERT INTO users (id, email, created_at) VALUES ('v', 'v@example.test', ?)").run(createdAt);
     source.db.prepare("INSERT INTO workspaces (id, name, created_at) VALUES ('w', 'Workspace', ?)").run(createdAt);
-    source.db.prepare("INSERT INTO memberships VALUES ('w', 'u', 'owner')").run();
+    source.db.prepare("INSERT INTO memberships (workspace, user_id, role) VALUES ('w', 'u', 'owner')").run();
+    source.db.prepare("INSERT INTO memberships (workspace, user_id, role, active) VALUES ('w', 'v', 'member', 0)").run();
     source.db.prepare(`
       INSERT INTO forms (id, workspace, access_key, name, recipient_email, settings, created_at)
       VALUES ('f', 'w', 'public-key', 'Form', 'u@example.test', ?, ?)
@@ -90,6 +92,9 @@ test("SQLite cutover verifies encryption, queues, quota and sequences before com
 
   const store = await openPostgresStore(config);
   t.after(() => store.db.close());
+  assert.deepEqual(await store.db.prepare("SELECT user_id AS id, active FROM memberships ORDER BY user_id").all(), [
+    { id: "u", active: 1 }, { id: "v", active: 0 },
+  ]);
   assert.equal(await store.db.prepare("SELECT payload FROM demo_submissions").get(), undefined);
   assert.equal((await store.db.prepare("SELECT content FROM attachments").get()).content, savedAttachment);
   const copy = await store.db.prepare("SELECT attribution FROM submissions WHERE id = 's'").get();

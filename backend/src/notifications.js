@@ -78,7 +78,8 @@ export function validateNotificationLayout(settings, input, plan) {
 async function activeAddresses(db, workspace) {
   return db.prepare(`
     SELECT email, MAX(member) AS member FROM (
-      SELECT users.email, 1 AS member FROM memberships JOIN users ON users.id = memberships.user_id WHERE workspace = ?
+      SELECT users.email, 1 AS member FROM memberships JOIN users ON users.id = memberships.user_id
+      WHERE workspace = ? AND memberships.active = 1
       UNION ALL
       SELECT email, 0 AS member FROM notification_addresses WHERE workspace = ? AND verified_at IS NOT NULL
     ) AS available GROUP BY email ORDER BY member DESC, email

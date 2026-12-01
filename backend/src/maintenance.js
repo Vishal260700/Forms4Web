@@ -33,6 +33,7 @@ const retentionRules = [
   ["analytics_events", "id", "event_day", "formActivity"],
   ["form_activity_daily", "form_id, event_day", "event_day", "formActivity"],
   ["archived_form_activity_daily", "workspace, event_day", "event_day", "formActivity"],
+  ["workspace_activity_minutes", "workspace, event_minute", "event_minute", "formActivity"],
   ["submissions", "id", "expires_at", "submissions", null, 16],
 ];
 

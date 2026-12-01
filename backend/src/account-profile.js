@@ -162,7 +162,7 @@ export function createAccountProfile(config, { db, transaction, pack, unpack }, 
   async function moveFormAddresses(actor, email) {
     const forms = await db.prepare(`
       SELECT id, recipient_email, settings FROM forms
-      WHERE workspace IN (SELECT workspace FROM memberships WHERE user_id = ?)
+      WHERE workspace IN (SELECT workspace FROM memberships WHERE user_id = ? AND active = 1)
     `).all(actor.id);
     const update = db.prepare("UPDATE forms SET recipient_email = ?, settings = ? WHERE id = ?");
     const replace = address => address === actor.email ? email : address;
@@ -189,7 +189,7 @@ export function createAccountProfile(config, { db, transaction, pack, unpack }, 
       JOIN forms ON forms.workspace = memberships.workspace
       JOIN submissions ON submissions.form_id = forms.id
       JOIN dispatch_jobs AS jobs ON jobs.submission_id = submissions.id
-      WHERE memberships.user_id = ? AND jobs.finished_at IS NULL AND jobs.expires_at > ?
+      WHERE memberships.user_id = ? AND memberships.active = 1 AND jobs.finished_at IS NULL AND jobs.expires_at > ?
         AND jobs.kind IN ('submission-email', 'autoresponse')
     `).all(actor.id, Date.now());
     const read = db.prepare("SELECT payload FROM dispatch_jobs WHERE id = ?");
@@ -241,7 +241,7 @@ export function createAccountProfile(config, { db, transaction, pack, unpack }, 
       await db.prepare("DELETE FROM sessions WHERE user_id = ? AND digest <> ?").run(actor.id, actor.digest);
       await db.prepare(`
         DELETE FROM notification_addresses WHERE email = ?
-        AND workspace IN (SELECT workspace FROM memberships WHERE user_id = ?)
+        AND workspace IN (SELECT workspace FROM memberships WHERE user_id = ? AND active = 1)
       `).run(email, actor.id);
       await acceptInvitations({ id: actor.id, email });
       await dispatch.syncIdentity("user", actor.id);

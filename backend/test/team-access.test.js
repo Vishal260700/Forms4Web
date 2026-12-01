@@ -138,9 +138,105 @@ test("Cognito mirrors verified identity and accepted workspace membership while 
   assert.equal(done.data.workspace.name, "Personal workspace");
   assert.equal(done.data.workspaces.find(workspace => workspace.id === member.workspace).name, "My forms");
   await waitFor(() => groups.get("workspace-" + member.workspace) === "My forms");
+  const activation = active => call(`/workspace/members/${member.user.id}/activation`, { method: "PUT", cookie, body: { active } });
+  assert.equal((await activation(false)).status, 200);
+  await waitFor(() => !accounts.get(member.user.id)?.groups.has("workspace-" + owner.workspace));
+  assert.equal((await activation(true)).status, 200);
+  await waitFor(() => accounts.get(member.user.id)?.groups.has("workspace-" + owner.workspace));
   const removed = await call("/workspace/members/" + member.user.id, { method: "DELETE", cookie });
   assert.equal(removed.status, 200);
   await waitFor(() => !accounts.get(member.user.id)?.groups.has("workspace-" + owner.workspace));
+});
+
+test("a first-time invitee can finish setup in their active joined workspace", async t => {
+  const { call, signIn, db } = await setup(t);
+  const owner = await signIn("welcome-owner@example.test");
+  const member = await signIn("welcome-member@example.test");
+  await db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?").run(owner.workspace);
+  const invitation = await call("/workspace/invitations", {
+    cookie: owner.cookie, body: { email: member.user.email, access: "edit" },
+  });
+  assert.equal(invitation.status, 201);
+
+  const save = (joinedWorkspace, revision = 0) => call("/me/onboarding", {
+    method: "PATCH", cookie: member.cookie, body: { joinedWorkspace, revision },
+  });
+  const switchTo = id => call("/workspace/switch", { cookie: member.cookie, body: { id } });
+  assert.equal((await save(member.workspace)).status, 409);
+  assert.equal((await save(owner.workspace)).status, 409);
+
+  const joined = await call("/workspace/join", { cookie: member.cookie, body: { id: inviteToken(invitation) } });
+  assert.equal(joined.data.workspace.id, owner.workspace);
+  assert.equal(joined.data.workspace.canManageForms, true);
+  assert.deepEqual(joined.data.onboarding, { revision: 0, step: "welcome" });
+  assert.equal((await save(owner.workspace, 1)).status, 409);
+  assert.equal((await switchTo(member.workspace)).status, 200);
+  assert.equal((await save(owner.workspace)).status, 409);
+  assert.equal((await switchTo(owner.workspace)).status, 200);
+
+  const finished = await save(owner.workspace);
+  assert.equal(finished.status, 200);
+  assert.equal(finished.data.workspace.id, owner.workspace);
+  assert.equal(finished.data.onboarding, null);
+  assert.equal(finished.data.workspaces.find(workspace => workspace.id === member.workspace).name, "Personal workspace");
+  assert.equal((await save(owner.workspace)).data.onboarding, null);
+  assert.equal((await call("/me", { cookie: member.cookie })).data.onboarding, null);
+});
+
+test("deactivation revokes workspace access and activation honors seats reserved by invitations", async t => {
+  const { call, signIn, db } = await setup(t, { RUNTIME_ROLE: "api" });
+  const owner = await signIn("activation-owner@example.test");
+  const editor = await signIn("activation-editor@example.test");
+  const viewer = await signIn("activation-viewer@example.test");
+  const { workspace, cookie } = owner;
+  await db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?").run(workspace);
+  const invite = (email, access = "view") => call("/workspace/invitations", { cookie, body: { email, access } });
+  const open = (invitation, user) => call("/workspace/join", { cookie: user.cookie, body: { id: inviteToken(invitation) } });
+  const activation = (userId, active, as = owner) => call(`/workspace/members/${userId}/activation`, {
+    method: "PUT", cookie: as.cookie, body: { active },
+  });
+  const roster = as => call("/workspace/members", { cookie: as.cookie });
+  const addresses = async () => (await call("/workspace/notification-addresses", { cookie })).data.addresses.map(entry => entry.email);
+  const originalInvite = await invite(editor.user.email, "edit");
+  assert.equal((await open(originalInvite, editor)).data.workspace.canManageForms, true);
+  assert.equal((await open(await invite(viewer.user.email), viewer)).status, 200);
+  assert.equal((await activation(editor.user.id, false, viewer)).status, 403);
+  assert.equal((await activation(owner.user.id, false)).status, 404);
+  assert.ok((await addresses()).includes(editor.user.email));
+
+  assert.equal((await activation(editor.user.id, false)).status, 200);
+  assert.equal((await activation(editor.user.id, false)).status, 200);
+  assert.deepEqual((await roster(owner)).data.members.find(row => row.id === editor.user.id), {
+    id: editor.user.id, email: editor.user.email, role: "member", status: "inactive", access: "edit",
+  });
+  assert.ok(!(await roster(viewer)).data.members.some(row => row.id === editor.user.id));
+  assert.ok(!(await addresses()).includes(editor.user.email));
+  assert.equal((await call("/forms", { cookie: editor.cookie })).status, 401);
+  assert.equal((await invite(editor.user.email)).status, 409);
+
+  const signedBackIn = await signIn(editor.user.email);
+  assert.equal(signedBackIn.workspace, editor.workspace);
+  assert.deepEqual(signedBackIn.workspaces.map(row => row.id), [editor.workspace]);
+  const switchToTeam = () => call("/workspace/switch", { cookie: signedBackIn.cookie, body: { id: workspace } });
+  assert.equal((await switchToTeam()).status, 404);
+  assert.equal((await open(originalInvite, signedBackIn)).status, 404);
+
+  const firstReservation = await invite("first-reservation@example.test");
+  const secondReservation = await invite("second-reservation@example.test");
+  assert.equal(firstReservation.status, 201);
+  assert.equal(secondReservation.status, 201);
+  assert.equal((await activation(editor.user.id, true)).status, 409);
+  const canceled = await call(`/workspace/invitations/${secondReservation.data.invitation.id}`, { method: "DELETE", cookie });
+  assert.equal(canceled.status, 200);
+  assert.equal((await activation(editor.user.id, true)).status, 200);
+  assert.equal((await activation(editor.user.id, true)).status, 200);
+  assert.equal((await switchToTeam()).data.workspace.canManageForms, true);
+  assert.ok((await addresses()).includes(editor.user.email));
+
+  assert.equal((await activation(editor.user.id, false)).status, 200);
+  assert.equal((await call(`/workspace/members/${editor.user.id}`, { method: "DELETE", cookie })).status, 200);
+  assert.ok(!(await roster(owner)).data.members.some(row => row.id === editor.user.id));
+  assert.equal((await invite(editor.user.email)).status, 201);
 });
 
 test("an invitation link opens only the requested workspace for an eligible signed-in address", async t => {

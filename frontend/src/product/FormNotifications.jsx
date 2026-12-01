@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductNotice } from './components';
 import NotificationPreview, { FieldTemplateInput } from './NotificationPreview';
+import RecipientPicker from './RecipientPicker';
 import WorkspaceDialog from './WorkspaceDialog';
 import { LinkedEmailsDialog, useLinkedAddresses } from './WorkspaceLinkedEmails';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
@@ -56,46 +57,84 @@ function NotificationTemplates({ form, layout, canUseProTemplates, onSelect, onC
   </>;
 }
 
+function savedRouting(form) {
+  return {
+    to: form.recipientEmails?.length ? form.recipientEmails : [form.recipientEmail].filter(Boolean),
+    cc: form.ccEmails ?? [],
+    bcc: form.bccEmails ?? [],
+  };
+}
+
+function linkedRouting(routing, data) {
+  const available = new Set(data?.addresses.map(({ email }) => email));
+  const to = routing.to.filter(email => available.has(email));
+  if (routing.to.length && !to.length && available.has(data?.defaultEmail)) to.push(data.defaultEmail);
+  const cc = routing.cc.filter(email => available.has(email) && !to.includes(email));
+  const bcc = routing.bcc.filter(email => available.has(email) && !to.includes(email) && !cc.includes(email));
+  return { to, cc, bcc };
+}
+
+function blockedAddresses(routing, keys) {
+  return new Map(keys.flatMap(key => routing[key].map(email => [email, key === 'to' ? 'To' : key.toUpperCase()])));
+}
+
+function CopyRecipientsDialog({ routing, data, onApply, onClose, onManage }) {
+  const [draft, setDraft] = useState({ cc: routing.cc, bcc: routing.bcc });
+  const selection = linkedRouting({ to: routing.to, ...draft }, data);
+  const { addresses, recipientLimit } = data;
+  const remaining = recipientLimit - selection.to.length;
+  return <WorkspaceDialog title="Configure CC and BCC" description="BCC recipients are hidden from other recipients. Apply your choices, then save the email configuration." onClose={onClose}>
+    {close => <div className="product-fields">
+      <p className="product-field-hint">{selection.to.length + selection.cc.length + selection.bcc.length} / {recipientLimit} recipients selected, including To.</p>
+      <RecipientPicker label="CC" addresses={addresses} value={selection.cc} limit={remaining - selection.bcc.length}
+        blocked={blockedAddresses(selection, ['to', 'bcc'])} onChange={cc => setDraft(current => ({ ...current, cc }))}
+        onManage={onManage} />
+      <RecipientPicker label="BCC" addresses={addresses} value={selection.bcc} limit={remaining - selection.cc.length}
+        blocked={blockedAddresses(selection, ['to', 'cc'])} onChange={bcc => setDraft(current => ({ ...current, bcc }))}
+        onManage={onManage} />
+      <div className="product-actions">
+        <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
+        <ProductButton onClick={() => { onApply(selection.cc, selection.bcc); close(); }}>Apply recipients</ProductButton>
+      </div>
+    </div>}
+  </WorkspaceDialog>;
+}
+
 export default function FormNotifications({ form, session, onForm }) {
   const canUseProTemplates = session.capabilities?.customNotificationHtml;
   const linkedAddresses = useLinkedAddresses(session.workspace.id);
   const { data, error, loading, reload } = linkedAddresses;
-  const [primary, setPrimary] = useState(form.recipientEmail);
-  const [routes, setRoutes] = useState(() => Object.fromEntries([
-    ...(form.recipientEmails ?? []).slice(1).map(email => [email, 'to']),
-    ...(form.ccEmails ?? []).map(email => [email, 'cc']),
-    ...(form.bccEmails ?? []).map(email => [email, 'bcc']),
-  ]));
+  const [routingDraft, setRoutingDraft] = useState(() => savedRouting(form));
   const [notice, setNotice] = useState('');
   const [layout, setLayout] = useState(form.notificationLayout ?? 'plain');
   const [html, setHtml] = useState(form.notificationHtml ?? '');
   const [logoUrl, setLogoUrl] = useState(form.notificationLogoUrl ?? '');
   const [showTemplates, setShowTemplates] = useState(false);
+  const [showCopies, setShowCopies] = useState(false);
   const [managingAddresses, setManagingAddresses] = useState(false);
   const [draft, setDraft] = useState(null);
   const action = useProductAction();
   const addresses = data?.addresses ?? [];
   const limit = data?.recipientLimit ?? 1;
-  const primaryOptions = [primary, ...addresses.filter(address => routes[address.email] === 'to').map(address => address.email), data?.defaultEmail];
-  const selectedPrimary = primaryOptions.find(email => addresses.some(address => address.email === email)) ?? '';
-  const additional = limit > 1 ? addresses.filter(address => address.email !== selectedPrimary && routes[address.email]) : [];
-  const count = (selectedPrimary ? 1 : 0) + additional.length;
+  const selection = linkedRouting(routingDraft, data);
+  const to = limit === 1 ? selection.to.slice(0, 1) : selection.to;
+  const copyCount = limit > 1 ? selection.cc.length + selection.bcc.length : 0;
+  const count = to.length + copyCount;
+  const canManageAddresses = session.workspace.role === 'owner';
+  const manageAddresses = canManageAddresses ? () => setManagingAddresses(true) : undefined;
   const editingHtml = layout === 'custom' && canUseProTemplates;
   const savedTemplate = layouts.find(item => item.id === layout);
   const unavailableTemplate = Boolean(savedTemplate?.pro && !canUseProTemplates);
   const selectedTemplate = unavailableTemplate ? layouts.find(item => item.id === 'plain') : savedTemplate;
-  const recipients = [selectedPrimary, ...additional.filter(item => routes[item.email] === 'to').map(item => item.email)].filter(Boolean);
   const routing = limit > 1 ? {
-    recipientEmails: recipients,
-    ccEmails: additional.filter(item => routes[item.email] === 'cc').map(item => item.email),
-    bccEmails: additional.filter(item => routes[item.email] === 'bcc').map(item => item.email),
-  } : selectedPrimary === form.recipientEmail ? {} : { recipientEmail: selectedPrimary };
+    recipientEmails: to,
+    ccEmails: selection.cc,
+    bccEmails: selection.bcc,
+  } : to[0] === form.recipientEmail ? {} : { recipientEmail: to[0] };
 
   function updateAddresses(next) {
     linkedAddresses.update(next);
-    const available = new Set(next.addresses.map(address => address.email));
-    setPrimary(current => available.has(current) ? current : next.addresses.find(address => routes[address.email] === 'to')?.email ?? next.defaultEmail);
-    setRoutes(current => Object.fromEntries(Object.entries(current).filter(([email]) => available.has(email))));
+    setRoutingDraft(current => linkedRouting(current, next));
   }
 
   function emailSettings(formElement) {
@@ -122,7 +161,7 @@ export default function FormNotifications({ form, session, onForm }) {
           ...(limit > 1 ? { allowSubmittedCc: values.has('allowSubmittedCc') } : {}),
         },
       });
-      setPrimary(updated.recipientEmail);
+      setRoutingDraft(savedRouting(updated));
       setHtml(updated.notificationHtml ?? '');
       setLogoUrl(updated.notificationLogoUrl ?? '');
       onForm(updated);
@@ -133,25 +172,21 @@ export default function FormNotifications({ form, session, onForm }) {
   return <section className="product-panel form-settings-panel" id="form-settings-email" aria-labelledby="form-settings-heading-email">
     <header className="form-settings-heading">
       <span className="form-feature-icon" data-color="rose"><Mail size={21} aria-hidden="true" /></span>
-      <div><h2 id="form-settings-heading-email">Email configuration</h2><p>Choose recipients and customize the message sent for each new submission.</p></div>
+      <div><h2 id="form-settings-heading-email" tabIndex={-1}>Email configuration</h2><p>Choose recipients and customize the message sent for each new submission.</p></div>
     </header>
     <ProductNotice error={error || action.error}>{notice}</ProductNotice>
     {loading && <p className="product-field-hint" role="status">Loading verified addresses…</p>}
     {error && <div className="product-actions"><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></div>}
     {data && <form className="product-fields" onSubmit={save}>
-      <label>Send submissions to<select value={selectedPrimary} onChange={event => setPrimary(event.target.value)} required>{addresses.map(address => <option key={address.email} value={address.email}>{address.email}</option>)}</select></label>
-      {session.workspace.role === 'owner'
-        ? <div><ProductButton styleType="text" aria-haspopup="dialog" onClick={() => setManagingAddresses(true)}>Manage linked emails</ProductButton></div>
-        : <p className="product-field-hint">Your workspace owner manages linked recipient addresses.</p>}
-      {limit > 1 && addresses.length > 1 && <fieldset className="product-notification-routes">
-        <legend>Additional recipients</legend>
-        <p className="product-field-hint">{count} of {limit} recipients selected, including CC and BCC.</p>
-        {addresses.filter(address => address.email !== selectedPrimary).map(address => <label key={address.email}>{address.email}
-          <select value={routes[address.email] || ''} onChange={event => setRoutes({ ...routes, [address.email]: event.target.value })}>
-            <option value="">Off</option><option value="to">To</option><option value="cc">CC</option><option value="bcc">BCC</option>
-          </select>
-        </label>)}
-      </fieldset>}
+      <RecipientPicker label="Send submissions to" addresses={addresses} value={to} limit={limit - copyCount} single={limit === 1}
+        disabled={action.busy} onChange={next => setRoutingDraft(current => ({ ...current, to: next }))}
+        blocked={limit > 1 ? blockedAddresses(selection, ['cc', 'bcc']) : undefined}
+        onManage={manageAddresses} count={{ used: count, limit }} />
+      {!canManageAddresses && <p className="product-field-hint">Your workspace owner manages linked recipient addresses.</p>}
+      {limit > 1 && <div className="product-notification-copies">
+        <ProductButton styleType="secondary" disabled={action.busy} aria-haspopup="dialog" onClick={() => setShowCopies(true)}>Configure CC and BCC</ProductButton>
+        {copyCount > 0 && <p className="product-field-hint">{selection.cc.length} CC · {selection.bcc.length} BCC</p>}
+      </div>}
       {limit > 1 && <label className="form-settings-switch">
         <span>Allow CC from website submissions<span className="product-field-hint">A submitted <code>ccemail</code> field can add verified workspace addresses within your plan limit.</span></span>
         <input name="allowSubmittedCc" type="checkbox" role="switch" defaultChecked={form.allowSubmittedCc} />
@@ -171,7 +206,7 @@ export default function FormNotifications({ form, session, onForm }) {
         <div><h3>Email template</h3><p>{selectedTemplate?.title}</p></div>
         <div className="product-actions">
           <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => setShowTemplates(true)}>Change template</ProductButton>
-          <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={!selectedPrimary || count > limit}
+          <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={!to.length || count > limit}
             onClick={event => setDraft(emailSettings(event.currentTarget.form))}>Preview email</ProductButton>
         </div>
       </div>
@@ -185,9 +220,11 @@ export default function FormNotifications({ form, session, onForm }) {
           <span className="product-field-hint">Use a fixed HTTPS image URL. The preview marks where the logo appears in delivered emails.</span>
         </label>
       </>}
-      {count > limit && <p className="product-field-hint" role="status">Turn off additional recipients until the selection fits your plan.</p>}
-      <div className="product-actions"><ProductButton type="submit" disabled={action.busy || !selectedPrimary || count > limit}>{action.busy ? 'Saving…' : 'Save email configuration'}</ProductButton></div>
+      {count > limit && <p className="product-field-hint" role="status">Remove recipients until the selection fits your plan.</p>}
+      <div className="product-actions"><ProductButton type="submit" disabled={action.busy || !to.length || count > limit}>{action.busy ? 'Saving…' : 'Save email configuration'}</ProductButton></div>
     </form>}
+    {showCopies && data && <CopyRecipientsDialog routing={selection} data={data} onManage={manageAddresses}
+      onApply={(cc, bcc) => setRoutingDraft(current => ({ ...current, cc, bcc }))} onClose={() => setShowCopies(false)} />}
     {managingAddresses && <LinkedEmailsDialog session={session} resource={linkedAddresses} onChange={updateAddresses} onClose={() => setManagingAddresses(false)} />}
     {showTemplates && <NotificationTemplates form={form} layout={selectedTemplate?.id ?? 'plain'} canUseProTemplates={canUseProTemplates} onSelect={setLayout} onClose={() => setShowTemplates(false)} />}
     {draft && <NotificationPreview form={form} draft={draft} onClose={() => setDraft(null)} />}

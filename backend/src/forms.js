@@ -13,7 +13,7 @@ import { hasWhiteLabel } from "./billing-entitlements.js";
 import { allowsCustomNotification, notificationLayouts, previewFieldNames, renderAutoresponse, renderNotification } from "./notification-layouts.js";
 import { applyNotificationAddresses, autoresponseContent, effectiveAddresses, notificationContent, notificationDefaults, notificationIntroductionMode, notificationSchema, parseSubmittedCc, savedAddresses, submissionEmailAddress, validateNotificationIntroduction, validateNotificationLayout } from "./notifications.js";
 import { canRetainIndefinitely, retentionMaxDays, submissionAvailableUntil, submissionExpiry, submissionHistoryCutoff } from "./submission-retention.js";
-import { readSubmissionUsage, submissionUsageWindow } from "./submission-usage.js";
+import { readSubmissionUsage } from "./submission-usage.js";
 import {
   HttpError, cleanInline, codeDigest, consume, csvCell, digest, emailSchema, htmlEscape, id,
   nameSchema, normalizeDomain, nowIso, parse, randomToken, safeEqual, safeFileName, webUrl,
@@ -90,6 +90,10 @@ const templatePreviewSchema = z.strictObject({ notificationLayout: z.enum(notifi
 const exampleCustomTemplate = "<h1>{{form.name}}</h1><p>From <strong>{field:name}</strong></p><blockquote>{field:message}</blockquote><p>{field:email}</p>";
 const mailboxSchema = z.object({ folder: z.enum(["inbox", "spam"]).default("inbox") });
 const analyticsSchema = z.object({ days: z.coerce.number().int().min(1).max(90).default(30) });
+const activityTimeZone = z.string().max(80).refine(value => {
+  if (!/^[a-z][a-z0-9_+/-]*$/i.test(value)) return false;
+  try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
+}, "Choose a valid time zone.").optional();
 const maxExportFields = 200;
 const exportMetadata = [
   { id: "meta:created_at", label: "Submitted at", selected: true, read: row => row.created_at },
@@ -574,24 +578,13 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
   privateRouter.get("/dashboard", requireSession, async (req, res) => {
     const workspace = dashboardWorkspace(req);
     const includeOverview = req.query.include === "overview";
+    const timeZone = parse(activityTimeZone, req.query.timeZone);
     const asOf = new Date(Date.now());
-    const window = submissionUsageWindow(asOf);
-    const since = new Date(Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth() - 11, 1)).toISOString().slice(0, 7);
-    const periodFilter = includeOverview ? "AND period BETWEEN ? AND ?" : "";
-    const activityValues = includeOverview ? [workspace, since, window.period] : [workspace];
-    const activity = await db.prepare(`
-      SELECT period, CAST(SUM(submissions) AS BIGINT) AS submissions, CAST(SUM(spam) AS BIGINT) AS spam
-      FROM (
-        SELECT period, count AS submissions, 0 AS spam FROM usage WHERE workspace = ? ${periodFilter}
-        UNION ALL
-        SELECT period, 0 AS submissions, count AS spam FROM spam_usage WHERE workspace = ? ${periodFilter}
-      ) AS activity
-      GROUP BY period ORDER BY period
-    `).all(...activityValues, ...activityValues);
+    const history = await analytics.readWorkspaceMonths(workspace, asOf, includeOverview, timeZone);
     const totals = await db.prepare("SELECT submissions, spam FROM workspace_activity_totals WHERE workspace = ?").get(workspace);
-    const summary = { activity: activity.slice(-12), totalSubmissions: totals?.submissions ?? 0, totalSpam: totals?.spam ?? 0 };
+    const summary = { ...history, totalSubmissions: totals?.submissions ?? 0, totalSpam: totals?.spam ?? 0 };
     if (includeOverview) {
-      summary.usage = { ...window, used: activity.find(item => item.period === window.period)?.submissions ?? 0, limit: plans[req.actor.plan].submissions };
+      summary.usage = await readSubmissionUsage(db, workspace, req.actor.plan, asOf);
       const { query, values } = formCounts(asOf.toISOString(), req.actor.plan, "forms.id, forms.name, forms.active, forms.created_at");
       const forms = await db.prepare(query + " WHERE workspace = ?" + formOrder + " LIMIT 5").all(...values, workspace);
       summary.forms = forms.map(row => ({
@@ -608,8 +601,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   privateRouter.get("/dashboard/activity", requireSession, async (req, res) => {
     const workspace = dashboardWorkspace(req);
-    const { days } = parse(z.object({ days: z.enum(["7", "30"]).default("7") }), req.query);
-    res.json(await analytics.readWorkspace(workspace, Number(days)));
+    const { days, timeZone } = parse(z.object({ days: z.enum(["7", "30"]).default("7"), timeZone: activityTimeZone }), req.query);
+    res.json(await analytics.readWorkspace(workspace, Number(days), timeZone));
   });
 
   privateRouter.get("/forms", requireSession, async (req, res) => {
@@ -1358,7 +1351,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
         INSERT INTO workspace_activity_totals (workspace, spam) VALUES (?, 1)
         ON CONFLICT (workspace) DO UPDATE SET spam = workspace_activity_totals.spam + 1
       `).run(form.workspace);
-      await analytics.enqueue(form.id, createdAt, false);
+      await analytics.enqueue(form.id, form.workspace, createdAt, false);
       if (!fields) return;
       const since = createdAt.slice(0, 10) + "T00:00:00.000Z";
       const saved = (await db.prepare(`
@@ -1436,7 +1429,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
         INSERT INTO workspace_activity_totals (workspace, submissions) VALUES (?, 1)
         ON CONFLICT (workspace) DO UPDATE SET submissions = workspace_activity_totals.submissions + 1
       `).run(form.workspace);
-      await analytics.enqueue(form.id, createdAt, true);
+      await analytics.enqueue(form.id, form.workspace, createdAt, true);
       const expiresAt = submissionExpiry(createdAt, settings.retentionDays, current.plan);
       await db.prepare("INSERT INTO submissions (id, form_id, fields, created_at, expires_at, attribution) VALUES (?, ?, ?, ?, ?, ?)")
         .run(submissionId, form.id, pack(fields), createdAt, expiresAt === null ? null : new Date(expiresAt).toISOString(), encodedAttribution);

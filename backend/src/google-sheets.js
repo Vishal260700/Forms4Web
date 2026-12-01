@@ -351,7 +351,7 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
       JOIN workspaces ON workspaces.id = forms.workspace
       JOIN memberships ON memberships.workspace = forms.workspace AND memberships.user_id = sessions.user_id
       WHERE states.state_digest = ? AND states.expires_at > ? AND sessions.expires_at > ?
-        AND sessions.workspace = forms.workspace AND workspaces.plan <> 'free'
+        AND sessions.workspace = forms.workspace AND workspaces.plan <> 'free' AND memberships.active = 1
     `).get(stateDigest, Date.now(), Date.now());
     return actor && await canManageWorkspaceForms(db, actor) ? actor : null;
   }

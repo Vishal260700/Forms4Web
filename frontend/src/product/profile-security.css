@@ -36,12 +36,12 @@
 }
 
 .security-danger {
-  border-color: #e3bcc5;
+  border-color: var(--product-danger-border);
 }
 
 .security-danger .product-icon-tile {
-  background: #f3dfe5;
-  color: #872c45;
+  background: var(--product-danger-surface);
+  color: var(--product-danger-ink);
 }
 
 .security-danger > .product-inline-note {

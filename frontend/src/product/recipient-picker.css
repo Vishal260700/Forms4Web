@@ -1,0 +1,70 @@
+.recipient-picker {
+  display: grid;
+  gap: .45rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.recipient-picker legend { padding: 0; margin-block-end: .35rem; font-size: .92rem; font-weight: 750; }
+.recipient-picker-count { margin-inline-start: .45rem; color: var(--product-muted); font-size: .8rem; font-weight: 650; }
+.recipient-picker-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; padding: 0; list-style: none; }
+.recipient-picker-chips li {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2.35rem;
+  padding: .18rem .48rem;
+  border: 1px solid var(--product-border);
+  border-radius: .65rem;
+  background: var(--product-lavender);
+  color: var(--product-ink);
+  font-size: .86rem;
+}
+.recipient-picker-chips li > span { overflow-wrap: anywhere; }
+.recipient-picker-chips button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: .35rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.recipient-picker-chips button:is(:hover, :focus-visible) { background: var(--product-surface); }
+.recipient-picker-toggle { justify-self: start; }
+.recipient-picker-panel { display: grid; gap: .45rem; padding: .55rem; border: 1px solid var(--product-border); border-radius: .75rem; }
+.recipient-picker-panel > .product-button { justify-self: start; }
+.recipient-picker-options { display: grid; gap: .14rem; max-height: 12rem; overflow: auto; }
+.recipient-picker-panel .recipient-picker-search { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .45rem; }
+.recipient-picker-panel .recipient-picker-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .55rem;
+  min-height: 2.65rem;
+  padding: .28rem .45rem;
+  border-radius: .45rem;
+  font-size: .86rem;
+  overflow-wrap: anywhere;
+}
+.product-fields .recipient-picker-option input:is([type="checkbox"], [type="radio"]) {
+  width: 1rem;
+  height: 1rem;
+  min-height: 1rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--product-accent);
+}
+.recipient-picker-option:has(input:checked), .recipient-picker-option:focus-within { background: var(--product-lavender); }
+.recipient-picker-option:has(input:disabled) { color: var(--product-muted); }
+.recipient-picker-option small { display: block; font-weight: 400; }
+@media (pointer: coarse) {
+  .recipient-picker-chips button { min-width: 2.75rem; min-height: 2.75rem; }
+}

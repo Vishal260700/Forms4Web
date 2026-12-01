@@ -25,6 +25,7 @@ const requestSchema = z.object({ email: emailSchema });
 const memberAccess = z.enum(["view", "edit"]);
 const invitationSchema = requestSchema.extend({ access: memberAccess.default("view") });
 const memberAccessSchema = z.object({ access: memberAccess });
+const memberActivationSchema = z.strictObject({ active: z.boolean() });
 const verifySchema = z.object({ email: emailSchema, code: z.string().regex(/^\d{6}$/) });
 const workspaceSchema = z.object({ name: nameSchema });
 const uuidSchema = z.object({ id: z.string().uuid() });
@@ -47,7 +48,7 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
       FROM sessions JOIN users ON users.id = sessions.user_id
         JOIN workspaces ON workspaces.id = sessions.workspace
         JOIN memberships ON memberships.workspace = sessions.workspace AND memberships.user_id = users.id
-      WHERE sessions.digest = ? AND sessions.expires_at > ?
+      WHERE sessions.digest = ? AND sessions.expires_at > ? AND memberships.active = 1
         AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = users.id)
     `).get(digest(token), Date.now());
   }
@@ -86,7 +87,7 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     const workspaces = await db.prepare(`
       SELECT workspaces.id, workspaces.name, workspaces.plan, memberships.role
       FROM workspaces JOIN memberships ON memberships.workspace = workspaces.id
-      WHERE memberships.user_id = ? ORDER BY workspaces.created_at ASC, workspaces.id ASC
+      WHERE memberships.user_id = ? AND memberships.active = 1 ORDER BY workspaces.created_at ASC, workspaces.id ASC
     `).all(actor.id);
     const submissionUsage = await readSubmissionUsage(db, actor.workspace, actor.plan);
     const profile = await accountProfile(db, actor.id);
@@ -152,6 +153,17 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     return workspaceId;
   }
 
+  async function activeMemberCount(workspace) {
+    const { count } = await db.prepare("SELECT count(*) AS count FROM memberships WHERE workspace = ? AND active = 1").get(workspace);
+    return count;
+  }
+
+  async function occupiedTeamSeats(workspace, excludingEmail = "") {
+    const pending = await db.prepare("SELECT count(*) AS count FROM invitations WHERE workspace = ? AND expires_at > ? AND email <> ?")
+      .get(workspace, Date.now(), excludingEmail);
+    return (await activeMemberCount(workspace)) + pending.count;
+  }
+
   async function acceptInvitations(user, workspace, invitationId) {
     const invitations = await db.prepare(`
       SELECT invitations.workspace, workspaces.plan, form_editor_invitations.invitation_id IS NOT NULL AS can_edit
@@ -163,17 +175,18 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
       AND ${invitationId ? "invitations.id = ?" : "links.invitation_id IS NULL"}
     `).all(user.email, Date.now(), ...(workspace ? [workspace] : []), ...(invitationId ? [invitationId] : []));
     for (const invitation of invitations) {
-      const members = await db.prepare("SELECT count(*) AS count FROM memberships WHERE workspace = ?").get(invitation.workspace);
-      if (members.count >= (await workspaceCapacity(config, db, invitation.workspace, invitation.plan)).memberLimit) continue;
+      if (await activeMemberCount(invitation.workspace) >= (await workspaceCapacity(config, db, invitation.workspace, invitation.plan)).memberLimit) continue;
       const added = await db.prepare(
         "INSERT INTO memberships (workspace, user_id, role) VALUES (?, ?, 'member') ON CONFLICT (workspace, user_id) DO NOTHING",
       )
         .run(invitation.workspace, user.id);
-      if (added.changes && invitation.can_edit && formEditingAvailable(invitation.plan)) {
-        await db.prepare("INSERT INTO form_editor_grants (workspace, user_id) VALUES (?, ?)").run(invitation.workspace, user.id);
+      if (added.changes) {
+        if (invitation.can_edit && formEditingAvailable(invitation.plan)) {
+          await db.prepare("INSERT INTO form_editor_grants (workspace, user_id) VALUES (?, ?)").run(invitation.workspace, user.id);
+        }
+        await dispatch.syncIdentity("user", user.id);
+        await db.prepare("DELETE FROM notification_addresses WHERE workspace = ? AND email = ?").run(invitation.workspace, user.email);
       }
-      if (added.changes) await dispatch.syncIdentity("user", user.id);
-      await db.prepare("DELETE FROM notification_addresses WHERE workspace = ? AND email = ?").run(invitation.workspace, user.email);
       await db.prepare("DELETE FROM invitations WHERE workspace = ? AND email = ?").run(invitation.workspace, user.email);
     }
   }
@@ -183,7 +196,7 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     const selected = await db.prepare(`
       SELECT workspaces.*, memberships.role FROM workspaces
       JOIN memberships ON memberships.workspace = workspaces.id
-      WHERE memberships.user_id = ? ORDER BY workspaces.created_at, workspaces.id LIMIT 1
+      WHERE memberships.user_id = ? AND memberships.active = 1 ORDER BY workspaces.created_at, workspaces.id LIMIT 1
     `).get(user.id);
     if (!selected) return null;
     const prior = await session(req);
@@ -303,7 +316,7 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
   router.get("/me", requireSession, async (req, res) => res.json(await me(req.actor)));
 
   router.patch("/me/onboarding", protectMutation, requireSession, async (req, res) => {
-    await onboarding.update(req.actor.id, req.body);
+    await onboarding.update(req.actor, req.body);
     dispatch.kick();
     const actor = await session(req);
     if (!actor) throw new HttpError(401, "Sign in to continue.");
@@ -338,20 +351,24 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     return db.prepare(`
       SELECT workspaces.id, workspaces.name, workspaces.plan, memberships.role
       FROM workspaces JOIN memberships ON memberships.workspace = workspaces.id
-      WHERE workspaces.id = ? AND memberships.user_id = ?
+      WHERE workspaces.id = ? AND memberships.user_id = ? AND memberships.active = 1
     `).get(workspace, userId);
   }
 
   async function selectWorkspace(actor, selected) {
-    await db.prepare("UPDATE sessions SET workspace = ? WHERE digest = ?").run(selected.id, actor.digest);
+    const updated = await db.prepare("UPDATE sessions SET workspace = ? WHERE digest = ?").run(selected.id, actor.digest);
+    if (!updated.changes) throw new HttpError(401, "Sign in to continue.");
     return { ...actor, workspace: selected.id, name: selected.name, plan: selected.plan, role: selected.role };
   }
 
   router.post("/workspace/switch", protectMutation, requireSession, async (req, res) => {
     const { id: workspace } = parse(uuidSchema, req.body);
-    const selected = await workspaceMembership(req.actor.id, workspace);
-    if (!selected) throw new HttpError(404, "Workspace not found.");
-    res.json(await me(await selectWorkspace(req.actor, selected)));
+    const switched = await transaction(async () => {
+      const selected = await workspaceMembership(req.actor.id, workspace);
+      if (!selected) throw new HttpError(404, "Workspace not found.");
+      return selectWorkspace(req.actor, selected);
+    });
+    res.json(await me(switched));
   });
 
   router.post("/workspace/join", protectMutation, requireSession, async (req, res) => {
@@ -396,6 +413,7 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     return db.prepare(`
       SELECT workspaces.name, receipts.workspace FROM accepted_workspace_invitation_links AS receipts
       JOIN workspaces ON workspaces.id = receipts.workspace
+      JOIN memberships ON memberships.workspace = receipts.workspace AND memberships.user_id = receipts.user_id AND memberships.active = 1
       WHERE receipts.token = ? AND receipts.user_id = ? AND receipts.expires_at > ?
     `).get(token, userId, Date.now());
   }
@@ -414,11 +432,13 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
   router.get("/workspace/members", requireSession, async (req, res) => {
     const members = await db.prepare(`
       SELECT users.id, users.email, memberships.role,
+        CASE WHEN memberships.active = 1 THEN 'active' ELSE 'inactive' END AS status,
         CASE WHEN memberships.role = 'owner' OR form_editor_grants.user_id IS NOT NULL THEN 'edit' ELSE 'view' END AS access
       FROM users JOIN memberships ON users.id = memberships.user_id
       LEFT JOIN form_editor_grants ON form_editor_grants.workspace = memberships.workspace AND form_editor_grants.user_id = users.id
-      WHERE memberships.workspace = ? ORDER BY memberships.role DESC, users.email
-    `).all(req.actor.workspace);
+      WHERE memberships.workspace = ? AND (memberships.active = 1 OR ? = 'owner')
+      ORDER BY memberships.role DESC, users.email
+    `).all(req.actor.workspace, req.actor.role);
     const pending = req.actor.role === "owner" ? await db.prepare(`
       SELECT invitations.id, email, invitations.expires_at, links.token,
         CASE WHEN form_editor_invitations.invitation_id IS NULL THEN 'view' ELSE 'edit' END AS access,
@@ -442,15 +462,13 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     await consume(db, "invite:" + workspace, 10, day);
     const invitation = await transaction(async () => {
       const existing = await db.prepare(`
-        SELECT 1 FROM memberships JOIN users ON users.id = memberships.user_id
+        SELECT memberships.active FROM memberships JOIN users ON users.id = memberships.user_id
         WHERE workspace = ? AND email = ?
       `).get(workspace, email);
-      if (existing) throw new HttpError(409, "This email already belongs to a workspace member.");
-      const members = await db.prepare("SELECT count(*) AS count FROM memberships WHERE workspace = ?").get(workspace);
-      const pending = await db.prepare("SELECT count(*) AS count FROM invitations WHERE workspace = ? AND expires_at > ? AND email <> ?")
-        .get(workspace, Date.now(), email);
+      if (existing) throw new HttpError(409, existing.active ? "This email already belongs to a workspace member."
+        : "This member is inactive. Activate them from Team management.");
       const { memberLimit } = await workspaceCapacity(config, db, workspace, plan);
-      if (members.count + pending.count >= memberLimit) throw new HttpError(403, "This workspace has no open team seats.");
+      if (await occupiedTeamSeats(workspace, email) >= memberLimit) throw new HttpError(403, "This workspace has no open team seats.");
       if (access === "edit" && !formEditingAvailable(plan)) throw new HttpError(403, "Form editing for teammates requires a team plan.");
       const expiresAt = Date.now() + invitationLife;
       const row = await db.prepare(`
@@ -492,8 +510,7 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
       `).get(req.params.id, workspace);
       if (!record) throw new HttpError(404, "Team member not found.");
       if (access === "edit") {
-        const members = await db.prepare("SELECT count(*) AS count FROM memberships WHERE workspace = ?").get(workspace);
-        if (!formEditingAvailable(plan) || members.count > (await workspaceCapacity(config, db, workspace, plan)).memberLimit) {
+        if (!formEditingAvailable(plan) || await activeMemberCount(workspace) > (await workspaceCapacity(config, db, workspace, plan)).memberLimit) {
           throw new HttpError(403, "This plan does not cover form editing for the current team.");
         }
         await db.prepare("INSERT INTO form_editor_grants (workspace, user_id) VALUES (?, ?) ON CONFLICT (workspace, user_id) DO NOTHING")
@@ -504,6 +521,31 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
       return { ...record, access };
     });
     res.json({ member });
+  });
+
+  router.put("/workspace/members/:id/activation", protectMutation, requireSession, requireOwner, async (req, res) => {
+    const { active } = parse(memberActivationSchema, req.body);
+    const { id: userId } = parse(uuidSchema, { id: req.params.id });
+    const { workspace } = req.actor;
+    await transaction(async () => {
+      const member = await db.prepare(`
+        SELECT memberships.active, workspaces.plan, users.email FROM memberships
+        JOIN workspaces ON workspaces.id = memberships.workspace JOIN users ON users.id = memberships.user_id
+        WHERE memberships.workspace = ? AND memberships.user_id = ? AND memberships.role = 'member'
+      `).get(workspace, userId);
+      if (!member) throw new HttpError(404, "Team member not found.");
+      if (Boolean(member.active) === active) return;
+      if (active && await occupiedTeamSeats(workspace, member.email) >= (await workspaceCapacity(config, db, workspace, member.plan)).memberLimit) {
+        throw new HttpError(409, "All team seats are in use. Free up a seat or upgrade to activate this member.");
+      }
+      await db.prepare("UPDATE memberships SET active = ? WHERE workspace = ? AND user_id = ?").run(Number(active), workspace, userId);
+      if (!active) await db.prepare("DELETE FROM sessions WHERE user_id = ? AND workspace = ?").run(userId, workspace);
+      if (active) await db.prepare("DELETE FROM invitations WHERE workspace = ? AND email = ?").run(workspace, member.email);
+      await db.prepare("DELETE FROM notification_addresses WHERE workspace = ? AND email = ?").run(workspace, member.email);
+      await dispatch.syncIdentity("user", userId);
+    });
+    dispatch.kick();
+    res.json({ ok: true });
   });
 
   router.delete("/workspace/members/:id", protectMutation, requireSession, requireOwner, async (req, res) => {

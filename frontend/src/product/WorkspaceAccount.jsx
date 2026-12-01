@@ -1,21 +1,19 @@
-import { ChevronDown, Mail, UserRound } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Camera, ChevronDown, Mail, Shield, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { productApi, useProductAction } from './api';
-import { ProductButton, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { ProductButton, ProductNotice, ProductSectionHeader, profileInitials, useProductDate } from './components';
+import ProfileSection from './ProfileSection';
 import ProfileTimeZone, { timeZoneLabel } from './ProfileTimeZone';
+import ProfileSecurity from './ProfileSecurity';
 import WorkspaceDialog from './WorkspaceDialog';
 import './workspace-settings.css';
 
 const photoLimit = 10 * 1024 * 1024;
 const accountTabs = [
   ['Profile', '/app/account/profile'],
-  ['Team', '/app/account/team'],
   ['Linked emails', '/app/account/emails'],
-  ['Billing & usage', '/app/billing'],
   ['API keys', '/app/api-keys', true],
-  ['Preferences', '/app/account/preferences'],
-  ['Security', '/app/account/security'],
 ];
 
 export function WorkspaceAccountNavigation({ session, children }) {
@@ -87,46 +85,82 @@ function ChangeEmail({ currentEmail, onChanged, onClose }) {
   );
 }
 
-function ProfilePhoto({ user, onSession }) {
+function ProfilePhoto({ user, busy, onUpload, onRemove }) {
   const upload = useRef(null);
-  const action = useProductAction();
-  const [notice, setNotice] = useState('');
+  const container = useRef(null);
+  const trigger = useRef(null);
+  const controls = useId();
+  const [menuMode, setMenuMode] = useState(null);
+  const hasPhoto = Boolean(user.avatarUrl);
+  const open = hasPhoto && Boolean(menuMode);
 
-  function uploadPhoto(event) {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = '';
-    if (!file) return;
-    setNotice('');
-    void action.run(async () => {
-      if (file.size > photoLimit) throw new Error('Choose an image no larger than 10 MB.');
-      const body = new FormData();
-      body.set('image', file);
-      onSession(await productApi('/me/photo', { method: 'PUT', body }));
-      setNotice('Profile photo updated.');
-    });
-  }
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event) {
+      if (!container.current?.contains(event.target)) setMenuMode(null);
+    }
+    function dismissOnEscape(event) {
+      if (event.defaultPrevented || event.key !== 'Escape') return;
+      event.preventDefault();
+      setMenuMode(null);
+      if (container.current?.contains(document.activeElement)) trigger.current?.focus();
+    }
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
+  }, [open]);
 
-  function removePhoto() {
-    setNotice('');
-    void action.run(async () => {
-      onSession(await productApi('/me/photo', { method: 'DELETE' }));
-      setNotice('Profile photo removed.');
-    });
+  function pickPhoto() {
+    setMenuMode(null);
+    trigger.current?.focus({ preventScroll: true });
+    upload.current?.click();
   }
 
   return (
-    <section className="product-panel">
-      <div className="product-profile-photo">
-        <span aria-hidden="true">{user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : <UserRound size={29} />}</span>
-        <div><h2>Profile photo</h2><p>JPG, PNG, or WebP up to 10 MB.</p></div>
-        <div className="product-actions">
-          <input ref={upload} hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadPhoto} />
-          <ProductButton styleType="secondary" onClick={() => upload.current?.click()} disabled={action.busy}>{user.avatarUrl ? 'Change photo' : 'Upload photo'}</ProductButton>
-          {user.avatarUrl && <ProductButton styleType="text" onClick={removePhoto} disabled={action.busy}>Remove photo</ProductButton>}
+    <div className="product-profile-photo" ref={container}
+      onPointerEnter={event => {
+        if (event.pointerType === 'mouse' && hasPhoto && !busy) setMenuMode(mode => mode ?? 'hover');
+      }}
+      onPointerLeave={event => {
+        const focused = document.activeElement;
+        if (focused === trigger.current || !event.currentTarget.contains(focused)) setMenuMode(mode => mode === 'hover' ? null : mode);
+      }}
+      onBlur={event => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && !event.currentTarget.contains(next) && !next.contains(event.currentTarget)) setMenuMode(null);
+      }}>
+      <input ref={upload} hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file) onUpload(file);
+      }} />
+      <button type="button" ref={trigger} className="product-profile-avatar-trigger" aria-disabled={busy}
+        aria-label={hasPhoto ? 'Profile photo options' : 'Upload photo'} aria-expanded={hasPhoto ? open : undefined}
+        aria-controls={hasPhoto ? controls : undefined} title={hasPhoto ? undefined : 'Upload photo (JPG, PNG, or WebP up to 10 MB)'}
+        onClick={() => {
+          if (busy) return;
+          if (hasPhoto) setMenuMode(mode => mode === 'click' ? null : 'click');
+          else pickPhoto();
+        }}>
+        <span className="product-profile-avatar" aria-hidden="true">{hasPhoto ? <img src={user.avatarUrl} alt="" /> : profileInitials(user)}</span>
+        <span className="product-profile-photo-badge"><Camera size={13} aria-hidden="true" /></span>
+      </button>
+      {hasPhoto && <div className="product-profile-photo-menu" id={controls} hidden={!open}>
+        <div role="group" aria-label="Profile photo actions">
+          <button type="button" className="product-nav-link" title="JPG, PNG, or WebP up to 10 MB" disabled={busy} onClick={pickPhoto}>
+            <Camera size={16} aria-hidden="true" />Change photo
+          </button>
+          <button type="button" className="product-nav-link product-profile-photo-remove" disabled={busy} onClick={() => {
+            setMenuMode(null);
+            trigger.current?.focus({ preventScroll: true });
+            onRemove();
+          }}><Trash2 size={16} aria-hidden="true" />Remove photo</button>
         </div>
-      </div>
-      <ProductNotice error={action.error}>{notice}</ProductNotice>
-    </section>
+      </div>}
+    </div>
   );
 }
 
@@ -138,11 +172,32 @@ export function ProfilePage({ session, onSession }) {
   const [changingEmail, setChangingEmail] = useState(false);
   const [notice, setNotice] = useState('');
   const action = useProductAction();
+  const preferencesAction = useProductAction();
+  const busy = action.busy || preferencesAction.busy;
   const productDate = useProductDate();
   const timezoneLabel = timeZoneLabel(timezone);
+  const changed = name.trim() !== (user.name ?? '') || timezone !== (user.timezone ?? '');
+
+  function updatePhoto(file) {
+    if (busy) return;
+    setNotice('');
+    void action.run(async () => {
+      if (!file) {
+        onSession(await productApi('/me/photo', { method: 'DELETE' }));
+        setNotice('Profile photo removed.');
+        return;
+      }
+      if (file.size > photoLimit) throw new Error('Choose an image no larger than 10 MB.');
+      const body = new FormData();
+      body.set('image', file);
+      onSession(await productApi('/me/photo', { method: 'PUT', body }));
+      setNotice('Profile photo updated.');
+    });
+  }
 
   function save(event) {
     event.preventDefault();
+    if (busy || !changed) return;
     setNotice('');
     void action.run(async () => {
       const next = await productApi('/me', { method: 'PATCH', body: { name, timezone } });
@@ -156,44 +211,50 @@ export function ProfilePage({ session, onSession }) {
   return (
     <>
       <ProductSectionHeader title="My account">Manage the profile you use to access Forms for Web.</ProductSectionHeader>
-      <ProfilePhoto user={user} onSession={onSession} />
       <section className="product-panel product-account-profile">
-        <div className="product-panel-heading">
-          <div><h2>Profile details</h2><p>Choose how your name and dates appear in the app.</p></div>
-          <span className="product-icon-tile" data-color="lavender"><UserRound size={21} aria-hidden="true" /></span>
+        <div className="product-profile-heading">
+          <ProfilePhoto user={user} busy={busy} onUpload={updatePhoto} onRemove={() => updatePhoto()} />
+          <div>
+            <h2>Profile details</h2>
+            {user.createdAt && <p>Member since {productDate(user.createdAt)}</p>}
+          </div>
         </div>
         <form className="product-fields" onSubmit={save}>
-          <label>Name<input name="name" maxLength={100} autoComplete="name" value={name} onChange={event => setName(event.target.value)} /></label>
+          <label>Name<input name="name" maxLength={100} autoComplete="name" value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
           <div className="product-profile-email">
             <label>Sign-in email<input type="email" autoComplete="email" value={user.email} readOnly /></label>
-            {session.capabilities.changeSignInEmail !== false && <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => setChangingEmail(true)}>Change email</ProductButton>}
+            {session.capabilities.changeSignInEmail !== false && <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy} onClick={() => setChangingEmail(true)}>Change email</ProductButton>}
           </div>
           <div className="profile-timezone">
             <span>Time zone</span>
-            <ProductButton styleType="secondary" aria-label={`Time zone, ${timezoneLabel}`} aria-haspopup="dialog" disabled={action.busy}
+            <ProductButton styleType="secondary" aria-label={`Time zone, ${timezoneLabel}`} aria-haspopup="dialog" disabled={busy}
               onClick={() => setChoosingTimezone(true)}>{timezoneLabel}<ChevronDown size={17} aria-hidden="true" /></ProductButton>
           </div>
-          {user.createdAt && <p className="product-field-hint">Member since {productDate(user.createdAt)}</p>}
           <ProductNotice error={action.error}>{notice}</ProductNotice>
-          <div className="product-actions"><ProductButton type="submit" disabled={action.busy || (name.trim() === (user.name ?? '') && timezone === (user.timezone ?? ''))}>{action.busy ? 'Saving…' : 'Save profile'}</ProductButton></div>
+          <div className="product-actions"><ProductButton type="submit" disabled={busy || !changed}>Save profile</ProductButton></div>
         </form>
       </section>
+      <ProfileSection id="preferences" title="Preferences" icon={SlidersHorizontal}>
+        <ProfilePreferences session={session} onSession={onSession} action={preferencesAction} busy={busy} />
+      </ProfileSection>
+      <ProfileSection id="security" title="Security" icon={Shield} lazy>
+        <ProfileSecurity session={session} onSession={onSession} />
+      </ProfileSection>
       {choosingTimezone && <ProfileTimeZone current={timezone} onChoose={setTimezone} onClose={() => setChoosingTimezone(false)} />}
       {changingEmail && <ChangeEmail currentEmail={user.email} onClose={() => setChangingEmail(false)} onChanged={next => { onSession(next); setNotice('Sign-in email updated.'); }} />}
     </>
   );
 }
 
-export function PreferencesPage({ session, onSession }) {
+function ProfilePreferences({ session, onSession, action, busy }) {
   const [draft, setDraft] = useState(null);
   const [notice, setNotice] = useState('');
-  const action = useProductAction();
   const saved = Boolean(session.user.monthlyEmail);
   const monthlyEmail = draft ?? saved;
 
   function save(event) {
     event.preventDefault();
-    if (monthlyEmail === saved || action.busy) return;
+    if (monthlyEmail === saved || busy) return;
     setNotice('');
     void action.run(async () => {
       onSession(await productApi('/me', { method: 'PATCH', body: { monthlyEmail } }));
@@ -203,32 +264,29 @@ export function PreferencesPage({ session, onSession }) {
   }
 
   return (
-    <>
-      <ProductSectionHeader title="Preferences">Choose the email updates you receive about your workspaces.</ProductSectionHeader>
-      <section className="product-panel">
-        <div className="product-panel-heading">
-          <h2>Email notifications</h2><span className="product-icon-tile" data-color="lavender"><Mail size={21} aria-hidden="true" /></span>
+    <section className="product-panel">
+      <div className="product-panel-heading">
+        <h2>Email notifications</h2><span className="product-icon-tile" data-color="lavender"><Mail size={21} aria-hidden="true" /></span>
+      </div>
+      <form onSubmit={save}>
+        <div className="product-preference-list">
+          <label>
+            <span><strong>Monthly usage report</strong><small>Receive a summary of submissions for workspaces you own.</small></span>
+            <input type="checkbox" role="switch" checked={monthlyEmail} onChange={event => {
+              setDraft(event.target.checked);
+              setNotice('');
+              action.clearError();
+            }} disabled={busy} />
+          </label>
+          <label>
+            <span><strong>Submission limit alerts</strong><small>Workspace owners receive alerts when usage reaches 90% and 100% of the monthly limit.</small></span>
+            <input type="checkbox" role="switch" checked disabled />
+          </label>
         </div>
-        <form onSubmit={save}>
-          <div className="product-preference-list">
-            <label>
-              <span><strong>Monthly usage report</strong><small>Receive a summary of submissions for workspaces you own.</small></span>
-              <input type="checkbox" role="switch" checked={monthlyEmail} onChange={event => {
-                setDraft(event.target.checked);
-                setNotice('');
-                action.clearError();
-              }} disabled={action.busy} />
-            </label>
-            <label>
-              <span><strong>Submission limit alerts</strong><small>Workspace owners receive alerts when usage reaches 90% and 100% of the monthly limit.</small></span>
-              <input type="checkbox" role="switch" checked disabled />
-            </label>
-          </div>
-          <div className="product-actions"><ProductButton type="submit" disabled={action.busy || monthlyEmail === saved}>{action.busy ? 'Saving…' : 'Save preferences'}</ProductButton></div>
-        </form>
-        {!session.capabilities?.email && <p className="product-inline-note">This deployment has no email delivery configured.</p>}
-        <ProductNotice error={action.error}>{notice}</ProductNotice>
-      </section>
-    </>
+        <div className="product-actions"><ProductButton type="submit" disabled={busy || monthlyEmail === saved}>{action.busy ? 'Saving…' : 'Save preferences'}</ProductButton></div>
+      </form>
+      {!session.capabilities?.email && <p className="product-inline-note">This deployment has no email delivery configured.</p>}
+      <ProductNotice error={action.error}>{notice}</ProductNotice>
+    </section>
   );
 }

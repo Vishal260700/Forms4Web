@@ -2,10 +2,10 @@ import { KeyRound, Shield, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { productApi, useProductAction, useProductResource } from './api';
-import { ProductButton, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { ProductButton, ProductLoading, ProductNotice, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UserJotButton } from './WorkspaceUserJot';
-import './security-page.css';
+import './profile-security.css';
 
 function VerificationCode({ email, purpose, value, setValue, busy }) {
   const [challenge, setChallenge] = useState(null);
@@ -148,7 +148,7 @@ function DeleteAccountDialog({ email, deletion, onClose, onSession }) {
   );
 }
 
-export default function SecurityPage({ session, onSession }) {
+export default function ProfileSecurity({ session, onSession }) {
   const { data, loading, error, reload } = useProductResource('/account/security', session.user.id);
   const [savedPassword, setSavedPassword] = useState(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -156,7 +156,6 @@ export default function SecurityPage({ session, onSession }) {
 
   return (
     <>
-      <ProductSectionHeader title="Security">Manage your account access.</ProductSectionHeader>
       {loading && <ProductLoading label="Loading security settings…" />}
       {error && <section className="product-panel"><ProductNotice error={error} /><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></section>}
       {state && (

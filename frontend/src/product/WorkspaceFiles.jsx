@@ -1,6 +1,6 @@
-import { Download, Eye, File, FileText, HardDrive, Image, Search, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Eye, File, FileText, HardDrive, Image, Search, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -66,27 +66,46 @@ function StorageSummary({ storage, session }) {
   );
 }
 
-export function FilePreview({ file: attachment, workspaceId, onClose, focusDownload = false, fromSubmission = false }) {
+function PreviewNavigation({ files, currentId, onSelect }) {
+  const index = files?.findIndex(file => file.id === currentId) ?? -1;
+  if (index < 0 || files.length < 2 || !onSelect) return null;
+  const previous = files[index - 1];
+  const next = files[index + 1];
+
+  return <div className="workspace-file-preview-navigation" role="group" aria-label="Browse attachments">
+    <ProductButton styleType="secondary" aria-disabled={!previous} onClick={() => { if (previous) onSelect(previous); }}>
+      <ChevronLeft size={16} aria-hidden="true" /> Previous file
+    </ProductButton>
+    <p role="status">File {index + 1} of {files.length}</p>
+    <ProductButton styleType="secondary" aria-disabled={!next} onClick={() => { if (next) onSelect(next); }}>
+      Next file <ChevronRight size={16} aria-hidden="true" />
+    </ProductButton>
+  </div>;
+}
+
+export function FilePreview({ file: attachment, files, onSelect, workspaceId, onClose, focusDownload = false, fromSubmission = false }) {
   const metadata = useProductResource(fromSubmission ? filePath(attachment) : null, workspaceId);
   const file = fromSubmission ? metadata.data?.file : attachment;
   const path = `${filePath(attachment)}/preview`;
   const date = useProductDate();
   const textPreview = useProductResource(file?.preview === 'text' ? path : null, workspaceId);
-  const [imageError, setImageError] = useState(false);
+  const [failedImage, setFailedImage] = useState(null);
+  const imageError = failedImage === attachment.id;
   return (
     <WorkspaceDialog title={file?.name || attachment.name || 'Attachment'} description={file && `${formFileLabel(file)} · ${formatBytes(file.size)}`} wide onClose={onClose}>
       {close => <>
+        <PreviewNavigation files={files} currentId={attachment.id} onSelect={onSelect} />
         {metadata.loading && <ProductLoading label="Opening attachment…" />}
         <ProductNotice error={metadata.error} />
         {metadata.error && metadata.error.status !== 404 && <ProductButton styleType="secondary" onClick={metadata.reload}>Try again</ProductButton>}
         {file && <>
           {focusDownload && <div className="product-actions"><DownloadFile file={file} initialFocus /></div>}
           {file.preview === 'image' && !imageError && (
-            <div className="workspace-file-preview"><img src={`/api${path}`} alt={`Preview of ${file.name}`} onError={() => setImageError(true)} /></div>
+            <div className="workspace-file-preview"><img key={file.id} src={`/api${path}`} alt={`Preview of ${file.name}`} onError={() => setFailedImage(file.id)} /></div>
           )}
           {file.preview === 'pdf' && (
             <Suspense fallback={<ProductLoading label="Loading PDF viewer…" />}>
-              <FilePdfPreview src={`/api${path}`} name={file.name} />
+              <FilePdfPreview key={file.id} src={`/api${path}`} name={file.name} />
             </Suspense>
           )}
           {file.preview === 'text' && (
@@ -240,8 +259,11 @@ function FileTable({ files, canDelete, selected, setSelected, onPreview, onDelet
 export default function WorkspaceFiles({ session, onChanged }) {
   const workspace = session.workspace;
   const canDelete = workspace.canManageForms;
-  const [filters, setFilters] = useState(initialFilters);
-  const [search, setSearch] = useState('');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const storedView = location.state?.fileManagerView;
+  const filters = storedView?.workspaceId === workspace.id && storedView?.userId === session.user.id ? storedView.filters : initialFilters;
+  const [search, setSearch] = useState(filters.q);
   const [summary, setSummary] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [preview, setPreview] = useState(null);
@@ -260,8 +282,17 @@ export default function WorkspaceFiles({ session, onChanged }) {
     if (data) setSummary({ workspaceId: workspace.id, forms: data.forms, storage: data.storage });
   }, [data, workspace.id]);
 
+  function rememberFilters(next) {
+    const { pathname, search: queryString, hash, state } = location;
+    navigate({ pathname, search: queryString, hash }, {
+      replace: true,
+      preventScrollReset: true,
+      state: { ...state, fileManagerView: { workspaceId: workspace.id, userId: session.user.id, filters: next } },
+    });
+  }
+
   function changeFilters(next) {
-    setFilters(previous => ({ ...previous, offset: 0, ...next }));
+    rememberFilters({ ...filters, offset: 0, ...next });
     setSelected(new Set());
     setNotice('');
   }
@@ -281,7 +312,7 @@ export default function WorkspaceFiles({ session, onChanged }) {
       setSelected(new Set());
       setNotice(result.deleted === 1 ? 'File deleted.' : `${result.deleted} files deleted.`);
       if (data.offset > 0 && data.files.length === ids.length) {
-        setFilters(previous => ({ ...previous, offset: Math.max(0, data.offset - data.limit) }));
+        rememberFilters({ ...filters, offset: Math.max(0, data.offset - data.limit) });
       } else reload();
       onChanged?.();
     });
@@ -341,7 +372,7 @@ export default function WorkspaceFiles({ session, onChanged }) {
           </div>
         )}
       </section>
-      {preview && <FilePreview key={preview.id} file={preview} workspaceId={workspace.id} onClose={() => setPreview(null)} />}
+      {preview && <FilePreview file={preview} files={data?.files} onSelect={setPreview} workspaceId={workspace.id} onClose={() => setPreview(null)} />}
       {pendingDelete && <DeleteFilesDialog files={pendingDelete} busy={action.busy} error={action.error} onClose={() => setPendingDelete(null)} onDelete={remove} />}
     </>
   );

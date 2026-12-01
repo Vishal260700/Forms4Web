@@ -8,14 +8,15 @@ import { capacityAddons, capacityEntries, validCapacityQuantity } from "./capaci
 import { plans } from "./config.js";
 import { HttpError, codeDigest, consume, id, parse, randomToken, safeEqual } from "./primitives.js";
 
+const checkoutQuoteSchema = z.strictObject({
+  currency: z.string().regex(/^[a-z]{3}$/),
+  subtotal: z.number().int().nonnegative(),
+});
 const checkoutSchema = z.object({
   plan: z.enum(["pro", "business"]),
   interval: z.enum(["month", "year"]),
   workspace: z.uuid().optional(),
-  expectedPrice: z.strictObject({
-    currency: z.string().regex(/^[a-z]{3}$/),
-    subtotal: z.number().int().nonnegative(),
-  }).optional(),
+  expectedPrice: checkoutQuoteSchema.optional(),
   whiteLabel: z.boolean().default(false),
   capacityPacks: z.strictObject(Object.fromEntries(capacityEntries.map(([sku]) =>
     [sku, z.number().int().nonnegative().optional()]))).optional(),
@@ -228,7 +229,7 @@ export function createBilling(config, store, auth, providerClient, findAgreement
   });
 
   const readCheckoutReservation = db.prepare(`
-    SELECT id, stripe_customer, stripe_subscription, checkout_key, checkout_until, checkout_session
+    SELECT id, stripe_customer, stripe_subscription, checkout_key, checkout_until, checkout_session, checkout_price
     FROM workspaces WHERE id = ?
   `);
 
@@ -236,6 +237,38 @@ export function createBilling(config, store, auth, providerClient, findAgreement
     if (!workspace?.stripe_customer || workspace.stripe_subscription || !workspace.checkout_session ||
         !workspace.checkout_key || workspace.checkout_until <= Date.now()) return null;
     return codeDigest(cursorSecret, `pending-checkout:${workspace.id}`, `${workspace.checkout_key}:${workspace.checkout_session}`);
+  }
+
+  function pendingSelection(value) {
+    if (typeof value !== "string") return undefined;
+    let stored = value;
+    if (value.startsWith("[") || value.startsWith("{")) {
+      try { stored = JSON.parse(value); } catch { return undefined; }
+    }
+    const quoted = typeof stored === "object" && !Array.isArray(stored);
+    const lines = quoted ? stored?.items : Array.isArray(stored) ? stored : [stored];
+    if (!Array.isArray(lines) || !lines.length || lines.length > capacityEntries.length + 2) return undefined;
+    const items = lines.map(item => typeof item === "string" ? { price: item, quantity: 1 } : item);
+    const base = pricePlans.get(items[0]?.price);
+    if (!base || items[0].quantity !== 1 || (items.length > 1 && !whiteLabelEligible(base.plan))) return undefined;
+    const { plan, interval } = base;
+    let whiteLabel = false;
+    const capacityPacks = {};
+    for (const item of items.slice(1)) {
+      const { price, quantity } = item ?? {};
+      if (typeof price !== "string") return undefined;
+      if (price === addonPrices[interval] && quantity === 1 && !whiteLabel) {
+        whiteLabel = true;
+        continue;
+      }
+      const sku = capacityPriceSkus.get(price);
+      if (!sku || capacityPrices[sku][interval] !== price || Object.hasOwn(capacityPacks, sku) || !validCapacityQuantity(sku, quantity)) {
+        return undefined;
+      }
+      capacityPacks[sku] = quantity;
+    }
+    const quote = quoted ? checkoutQuoteSchema.safeParse({ currency: stored.currency, subtotal: stored.subtotal }).data : undefined;
+    return { plan, interval, whiteLabel, capacityPacks, ...(quote && { quote }) };
   }
 
   function verifiedCheckout(workspace, session) {
@@ -257,7 +290,9 @@ export function createBilling(config, store, auth, providerClient, findAgreement
 
   router.get("/billing/checkout/pending", requireSession, requireOwner, configured, async (req, res) => {
     const workspace = await readCheckoutReservation.get(req.actor.workspace);
-    res.json({ reference: pendingCheckoutReference(workspace) });
+    const reference = pendingCheckoutReference(workspace);
+    const selection = reference && pendingSelection(workspace.checkout_price);
+    res.json({ reference, ...(selection && { selection }) });
   });
 
   router.post("/billing/checkout/pending", protectMutation, requireSession, requireOwner, configured, async (req, res) => {

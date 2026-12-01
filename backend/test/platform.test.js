@@ -9,6 +9,7 @@ import { test } from "node:test";
 import Stripe from "stripe";
 import { templates } from "../../frontend/src/content/catalog.js";
 import { purgeAccountDeletions } from "../src/account-security.js";
+import { activityCalendar } from "../src/activity-calendar.js";
 import { day, loadConfig } from "../src/config.js";
 import { maxDeliveryAttempts } from "../src/dispatch.js";
 import { renderNotification } from "../src/notification-layouts.js";
@@ -508,6 +509,57 @@ test("dashboard and billing anchor monthly usage to the same UTC period", async 
   stats.run(workspace, "2027-01", 2);
   assert.deepEqual((await server.call(overview, { cookie })).data.usage, { ...january.usage, used: 2 });
   assert.deepEqual((await server.call(usage, { cookie })).data.usage, { ...january.usage, used: 2 });
+});
+
+test("dashboard moves activity across local day and month boundaries while preserving historical totals", async t => {
+  const beforeMidnight = Date.parse("2026-05-31T18:29:59.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now: beforeMidnight });
+  const server = await setup({ RUNTIME_ROLE: "api" });
+  t.after(() => server.close());
+  const { cookie, account } = await signIn(server, "local-history@example.test");
+  const form = await createForm(server, cookie, "Local activity form");
+  const workspace = account.workspace.id;
+  const submit = fields => server.call("/submit", { json: { access_key: form.accessKey, ...fields } });
+  assert.equal((await submit({ message: "Before local midnight" })).status, 200);
+  assert.equal(await server.analytics.flush(), 1);
+  t.mock.timers.setTime(beforeMidnight + 1_000);
+  assert.equal((await submit({ message: "At local midnight" })).status, 200);
+  assert.equal((await submit({ message: "Filtered after midnight", botcheck: "filled" })).status, 200);
+
+  const db = server.store.db;
+  await db.prepare("UPDATE usage SET count = count + 3 WHERE workspace = ? AND period = '2026-05'").run(workspace);
+  await db.prepare("UPDATE form_activity_daily SET submissions = submissions + 3 WHERE form_id = ? AND event_day = '2026-05-31'").run(form.id);
+  const localDays = "/dashboard/activity?days=7&timeZone=Asia%2FKolkata";
+  const localMonths = "/dashboard?include=overview&timeZone=Asia%2FKolkata";
+  const dayRows = [
+    { date: "2026-05-31", submissions: 4, spam: 0 },
+    { date: "2026-06-01", submissions: 1, spam: 1 },
+  ];
+  assert.deepEqual((await server.call(localDays, { cookie })).data, { start: "2026-05-26", end: "2026-06-01", days: dayRows });
+  const { data: summary } = await server.call(localMonths, { cookie });
+  assert.equal(summary.activityPeriod, "2026-06");
+  assert.deepEqual(summary.activity, [
+    { period: "2026-05", submissions: 4, spam: 0 },
+    { period: "2026-06", submissions: 1, spam: 1 },
+  ]);
+  assert.deepEqual(summary.usage, { period: "2026-05", resetsAt: "2026-06-01T00:00:00.000Z", used: 5, limit: 250 });
+  assert.deepEqual((await server.call("/dashboard/activity?days=7&timeZone=America%2FLos_Angeles", { cookie })).data.days,
+    [{ date: "2026-05-31", submissions: 5, spam: 1 }]);
+  assert.equal((await server.call("/dashboard/activity?timeZone=Invalid%2FZone", { cookie })).status, 400);
+  assert.equal(await server.analytics.flush(), 2);
+  assert.equal((await server.call(`/forms/${form.id}`, { cookie, method: "DELETE" })).status, 200);
+  assert.deepEqual((await server.call(localDays, { cookie })).data.days, dayRows);
+});
+
+test("local activity uses the offset on each side of a daylight-saving change", () => {
+  const { start, end, transfers } = activityCalendar(Date.parse("2026-03-09T12:00:00Z"), "America/Los_Angeles", 2);
+  assert.equal(start, "2026-03-08");
+  assert.equal(end, "2026-03-09");
+  assert.deepEqual(transfers, [
+    ["2026-03-08T00:00", "2026-03-08T08:00", "2026-03-07", "2026-03-08"],
+    ["2026-03-09T00:00", "2026-03-09T07:00", "2026-03-08", "2026-03-09"],
+    ["2026-03-10T00:00", "2026-03-10T07:00", "2026-03-09", "2026-03-10"],
+  ]);
 });
 
 test("CSV exports the full folder or only the chosen columns", async t => {

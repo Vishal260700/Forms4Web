@@ -1,12 +1,13 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Columns3, Download, Eye, GripVertical, Inbox, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Columns3, Copy, Download, Eye, GripVertical, Inbox, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductEmpty, ProductLink, ProductLoading, ProductNotice, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
 import { FilePreview } from './WorkspaceFiles';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
+import { useInboxSelection } from './useInboxSelection';
 import './form-inbox.css';
 
 const folders = [
@@ -38,6 +39,37 @@ const detailsColumn = 'row:details';
 const minimumColumnWidth = 64;
 const maximumColumnWidth = 1600;
 const cellOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function FolderTabs({ folder, baseId, onChange }) {
+  const [focused, setFocused] = useState(null);
+
+  function moveFocus(event, index) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const tabs = event.currentTarget.parentElement.children;
+    const direction = getComputedStyle(event.currentTarget).direction === 'rtl' ? -1 : 1;
+    const next = {
+      ArrowLeft: (index - direction + tabs.length) % tabs.length,
+      ArrowRight: (index + direction + tabs.length) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    tabs[next].focus();
+  }
+
+  return <div className="inbox-folders" role="tablist" aria-label="Submission folders" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setFocused(null);
+  }}>
+    {folders.map(({ id, label, icon: Icon }, index) => (
+      <ProductButton key={id} role="tab" id={`${baseId}-${id}-tab`} aria-controls={`${baseId}-${id}-panel`}
+        styleType="secondary" aria-selected={id === folder} tabIndex={id === (focused ?? folder) ? 0 : -1}
+        onFocus={() => setFocused(id)} onKeyDown={event => moveFocus(event, index)} onClick={() => onChange(id)}>
+        <Icon size={16} aria-hidden="true" /> {label}
+      </ProductButton>
+    ))}
+  </div>;
+}
 
 function fieldText(value) {
   if (value === null || value === undefined) return '';
@@ -191,7 +223,8 @@ function SubmissionDialog({ form, id, workspaceId, canManage, onClose, onChanged
         )}
       </>}
     </WorkspaceDialog>
-    {submission && preview && <FilePreview key={preview.id} file={preview} workspaceId={workspaceId} fromSubmission onClose={() => setPreview(null)} />}
+    {submission && preview && <FilePreview file={preview} files={submission.attachments} onSelect={setPreview}
+      workspaceId={workspaceId} fromSubmission onClose={() => setPreview(null)} />}
   </>;
 }
 
@@ -424,6 +457,7 @@ function SubmissionTable({ items, columns, widths, sort, onSort, onResize, onMov
   const findOrigin = useRef(null);
   const sortedHeader = useRef(null);
   const findStatus = useId();
+  const selectionHelp = useId();
   const [dropTarget, setDropTarget] = useState(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
@@ -449,6 +483,8 @@ function SubmissionTable({ items, columns, widths, sort, onSort, onResize, onMov
       return sort.direction === 'descending' ? -comparison : comparison;
     });
   }, [items, columns, productDate, sort, sortIndex]);
+  const cellSelection = useInboxSelection(rows, columns, table, onSelect, cell =>
+    revealTableCell(region.current, table.current.tHead, cell));
   const findTerm = findText.trim().normalize('NFKC').toLowerCase();
   const matches = useMemo(() => matchingCells(rows, columns, findTerm), [rows, columns, findTerm]);
   const matchKeys = useMemo(() => new Set(matches.map(match => match.key)), [matches]);
@@ -519,10 +555,16 @@ function SubmissionTable({ items, columns, widths, sort, onSort, onResize, onMov
 
   return (
     <div className="inbox-table-section" onKeyDown={findKeys}>
-      {(sortColumn || (!findOpen && columns.length > 0)) && <div className="inbox-table-actions">
+      {(sortColumn || cellSelection.count > 0 || (!findOpen && columns.length > 0)) && <div className="inbox-table-actions">
         {sortColumn && <div className="inbox-page-sort">
           <p role="status">Page sorted by {sortColumn.label}, {sort.direction}.</p>
           <ProductButton styleType="text" onClick={() => { sortedHeader.current?.focus(); onSort(null); }}>Clear page sort</ProductButton>
+        </div>}
+        {cellSelection.count > 0 && <div className="inbox-selection-actions">
+          <ProductButton className="inbox-copy-selection" styleType="text" onClick={cellSelection.copySelection}>
+            <Copy size={16} aria-hidden="true" /> Copy selection
+          </ProductButton>
+          <span role="status">{cellSelection.status}</span>
         </div>}
         {!findOpen && columns.length > 0 && <ProductButton ref={findButton} className="inbox-find-toggle" styleType="text" aria-keyshortcuts="Meta+F Control+F"
           onClick={event => openFind(event.currentTarget)}><Search size={16} aria-hidden="true" /> Find in table</ProductButton>}
@@ -540,9 +582,11 @@ function SubmissionTable({ items, columns, widths, sort, onSort, onResize, onMov
           <ProductButton styleType="text" aria-label="Close table find" onClick={closeFind}><X size={18} aria-hidden="true" /></ProductButton>
         </div>
       </form>}
-      <div className="inbox-table-wrap" ref={region} role="region" aria-label="Submission table" tabIndex={0} data-find-active={findOpen || undefined}>
+      {columns.length > 0 && <p id={selectionHelp} className="inbox-selection-help">Use arrow keys to move between cells. Hold Shift to select more cells. Use the copy shortcut or Copy selection.</p>}
+      <div className="inbox-table-wrap" ref={region} role="region" aria-label="Submission table" aria-describedby={columns.length ? selectionHelp : undefined}
+        tabIndex={0} data-find-active={findOpen || undefined}>
         <table className="inbox-table" ref={table} data-sized={widths ? '' : undefined}
-          style={columnSizes ? { width: columnSizes.reduce((total, size) => total + size, 0) } : undefined}>
+          style={columnSizes ? { width: columnSizes.reduce((total, size) => total + size, 0) } : undefined} {...cellSelection.tableProps}>
           {columnSizes && <colgroup>{columnIds.map((id, index) => <col key={id} style={{ width: columnSizes[index] }} />)}</colgroup>}
           <thead><tr>
             {columns.map(({ id, label }) => {
@@ -579,12 +623,13 @@ function SubmissionTable({ items, columns, widths, sort, onSort, onResize, onMov
             })}
             <th scope="col" className="inbox-open-column">Details</th>
           </tr></thead>
-          <tbody>{rows.map(({ id: submissionId, createdAt, date, cells, deliveryStatus }) => {
+          <tbody>{rows.map(({ id: submissionId, createdAt, date, cells, deliveryStatus }, rowIndex) => {
             return <tr key={submissionId}>
               {columns.map(({ id }, index) => {
                 const key = `${submissionId}:${id}`;
                 const selected = activeMatch?.key === key;
-                const appearance = { 'aria-current': selected || undefined, 'data-find-match': selected ? 'current' : matchKeys.has(key) || undefined };
+                const appearance = { ...cellSelection.cellProps(rowIndex, index), 'aria-current': selected || undefined,
+                  'data-find-match': selected ? 'current' : matchKeys.has(key) || undefined };
                 const value = cells[index];
                 if (id === submittedColumn.id) return <td key={id} {...appearance} className="inbox-datetime"><button type="button" onClick={() => onSelect(submissionId)}><time dateTime={createdAt}>{date}</time></button></td>;
                 if (id === deliveryColumn.id) return <td key={id} {...appearance}><span className="product-pill" data-state={deliveryStatus === 'failed' || deliveryStatus === 'quarantined' ? 'bad' : 'neutral'}>{value}</span></td>;
@@ -603,7 +648,11 @@ function SubmissionTable({ items, columns, widths, sort, onSort, onResize, onMov
 
 export default function FormInbox({ form, session, onChanged }) {
   const [params, setParams] = useSearchParams();
+  const { state: locationState } = useLocation();
+  const navigate = useNavigate();
+  const folderBaseId = useId();
   const folder = params.get('folder') === 'spam' ? 'spam' : 'inbox';
+  const inactiveFolder = folder === 'inbox' ? 'spam' : 'inbox';
   const active = params.get('submission');
   const [search, setSearch] = useState(null);
   const [columnPreferences, setColumnPreferences] = useState({});
@@ -672,7 +721,12 @@ export default function FormInbox({ form, session, onChanged }) {
       next.delete('offset');
     } else if (nextOffset) next.set('offset', String(nextOffset));
     else next.delete('offset');
-    if (next.toString() !== params.toString()) setParams(next, { replace });
+    if (next.toString() !== params.toString()) setParams(next, { replace, state: id ? { openedFromSubmissionList: true } : null });
+  }
+
+  function closeDetail() {
+    if (locationState?.openedFromSubmissionList) navigate(-1);
+    else updateQuery(null, folder, offset, true);
   }
 
   function setOffset(nextOffset) {
@@ -765,92 +819,91 @@ export default function FormInbox({ form, session, onChanged }) {
     <section className="product-panel inbox-panel" aria-labelledby="form-inbox-title">
       <div className="product-panel-heading">
         <div><h2 id="form-inbox-title">Submissions</h2><p>Review the entries this form receives.</p></div>
-        <div className="inbox-folders" role="group" aria-label="Submission folder">
-          {folders.map(({ id, label, icon: Icon }) => (
-            <ProductButton key={id} styleType="secondary" aria-pressed={id === folder} onClick={() => switchFolder(id)}><Icon size={16} aria-hidden="true" /> {label}</ProductButton>
-          ))}
-        </div>
+        <FolderTabs folder={folder} baseId={folderBaseId} onChange={switchFolder} />
       </div>
-      <div className="inbox-tools">
-        <div className="inbox-tools-state">
-          {data && <p>{data.total.toLocaleString()} {term ? 'matching ' : ''}{label} <span aria-hidden="true">·</span> <ProviderLink to="/docs/submissions-api">Use the API</ProviderLink></p>}
-          <form className="inbox-search" role="search" onSubmit={event => { event.preventDefault(); applySearch(draft); }}>
-            <label className="product-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search submissions"
-              value={draft} maxLength={120} onFocus={loadFields} onChange={event => setSearch({ folder, draft: event.target.value, term, field: searchField, offset })} placeholder="Search this folder" /></label>
-            <label className="inbox-search-scope"><span>Search in</span>
-              <select value={searchField} onFocus={loadFields} onChange={event => {
-                setSearch({ folder, draft, term, field: event.target.value, offset: 0 });
-                if (term) updateFilters({});
-              }}>
-                <option value="">All fields</option>
-                {searchFields.map(field => <option key={field} value={field}>{field}</option>)}
-              </select>
-            </label>
-            <ProductButton type="submit" styleType="secondary" disabled={!draft.trim() && !term}>Search</ProductButton>
-            {term && <ProductButton styleType="text" onClick={() => applySearch('', '')}>Clear search</ProductButton>}
-          </form>
+      <div role="tabpanel" id={`${folderBaseId}-${inactiveFolder}-panel`} aria-labelledby={`${folderBaseId}-${inactiveFolder}-tab`} hidden />
+      <div role="tabpanel" id={`${folderBaseId}-${folder}-panel`} aria-labelledby={`${folderBaseId}-${folder}-tab`} tabIndex={0}>
+        <div className="inbox-tools">
+          <div className="inbox-tools-state">
+            {data && <p>{data.total.toLocaleString()} {term ? 'matching ' : ''}{label} <span aria-hidden="true">·</span> <ProviderLink to="/docs/submissions-api">Use the API</ProviderLink></p>}
+            <form className="inbox-search" role="search" onSubmit={event => { event.preventDefault(); applySearch(draft); }}>
+              <label className="product-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search submissions"
+                value={draft} maxLength={120} onFocus={loadFields} onChange={event => setSearch({ folder, draft: event.target.value, term, field: searchField, offset })} placeholder="Search this folder" /></label>
+              <label className="inbox-search-scope"><span>Search in</span>
+                <select value={searchField} onFocus={loadFields} onChange={event => {
+                  setSearch({ folder, draft, term, field: event.target.value, offset: 0 });
+                  if (term) updateFilters({});
+                }}>
+                  <option value="">All fields</option>
+                  {searchFields.map(field => <option key={field} value={field}>{field}</option>)}
+                </select>
+              </label>
+              <ProductButton type="submit" styleType="secondary" disabled={!draft.trim() && !term}>Search</ProductButton>
+              {term && <ProductButton styleType="text" onClick={() => applySearch('', '')}>Clear search</ProductButton>}
+            </form>
+          </div>
+          <div className="inbox-tool-actions">
+            {data?.folderTotal > 0 && <ColumnPicker key={`columns-${folder}`} available={available} visible={visibleIds} catalog={catalog}
+              onOpen={loadFields} onMove={moveColumn} onChange={chooseColumns} />}
+            <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={!data?.folderTotal} onClick={() => setShowExport(true)}>
+              <Download size={16} aria-hidden="true" /> Export
+            </ProductButton>
+            <SubmissionCsvForm key={`quick-export-${folder}`} form={form} folder={folder} className="inbox-quick-export" label="CSV export">
+              {downloadError => <>
+                {downloadError?.status === 401
+                  ? <ProductButton styleType="secondary" onClick={signInForExport}>Sign in to export</ProductButton>
+                  : <ProductButton styleType="secondary" type="submit" disabled={!data?.folderTotal}>Download full CSV</ProductButton>}
+                <ProductNotice error={downloadError} />
+              </>}
+            </SubmissionCsvForm>
+            <ProductButton styleType="secondary" onClick={refresh} disabled={loading}><RefreshCw size={16} aria-hidden="true" /> Refresh</ProductButton>
+          </div>
         </div>
-        <div className="inbox-tool-actions">
-          {data?.folderTotal > 0 && <ColumnPicker key={`columns-${folder}`} available={available} visible={visibleIds} catalog={catalog}
-            onOpen={loadFields} onMove={moveColumn} onChange={chooseColumns} />}
-          <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={!data?.folderTotal} onClick={() => setShowExport(true)}>
-            <Download size={16} aria-hidden="true" /> Export
-          </ProductButton>
-          <SubmissionCsvForm key={`quick-export-${folder}`} form={form} folder={folder} className="inbox-quick-export" label="CSV export">
-            {downloadError => <>
-              {downloadError?.status === 401
-                ? <ProductButton styleType="secondary" onClick={signInForExport}>Sign in to export</ProductButton>
-                : <ProductButton styleType="secondary" type="submit" disabled={!data?.folderTotal}>Download full CSV</ProductButton>}
-              <ProductNotice error={downloadError} />
-            </>}
-          </SubmissionCsvForm>
-          <ProductButton styleType="secondary" onClick={refresh} disabled={loading}><RefreshCw size={16} aria-hidden="true" /> Refresh</ProductButton>
+        <div className="inbox-sort-filters" role="group" aria-label="Submission filters">
+          <label><span>Sort</span>
+            <select value={sort} onChange={event => updateFilters({ sort: event.target.value === 'oldest' ? 'oldest' : '' })}>
+              <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+            </select>
+          </label>
+          <label><span>{folder === 'spam' ? 'When flagged' : 'When submitted'}</span>
+            <select value={daysFilter} onChange={event => updateFilters({ days: event.target.value })}>
+              <option value="">Any time</option>
+              {historyOptions.map(days => <option key={days} value={days}>Last {days} days</option>)}
+            </select>
+          </label>
+          <label><span>Delivery status</span>
+            <select value={delivery} onChange={event => updateFilters({ delivery: event.target.value })}>
+              <option value="">Any status</option>
+              {deliveryOptions.map(status => <option key={status} value={status}>{deliveryLabels[status]}</option>)}
+            </select>
+          </label>
+          {filtered && <ProductButton styleType="text" onClick={() => updateFilters({ days: '', delivery: '' })}>Clear filters</ProductButton>}
         </div>
+        {loading && <ProductLoading label={term ? 'Searching submissions…' : folder === 'spam' ? 'Loading spam…' : 'Loading submissions…'} />}
+        <ProductNotice error={error}>{notice}</ProductNotice>
+        {data && !data.total && term && <p className="product-inline-note" role="status">No submissions match your search.</p>}
+        {data && !data.total && !term && filtered && <p className="product-inline-note" role="status">No entries match these filters.</p>}
+        {data && !data.total && !term && !filtered && (folder === 'spam'
+          ? <ProductEmpty icon={ShieldAlert} heading="No spam submissions">Flagged entries will appear here.</ProductEmpty>
+          : <ProductEmpty icon={Inbox} heading="No submissions yet" action={<ProductLink styleType="secondary" to={`/app/forms/${form.id}`}>Open form setup</ProductLink>}>Send a test message or connect your website to see entries here.</ProductEmpty>
+        )}
+        {items.length > 0 && <SubmissionTable key={`table-${folder}`} items={items} columns={visibleColumns} widths={preference.widths} sort={preference.sort} onSort={sortPage}
+          onResize={resizeColumn} onMove={moveColumn} onSelect={id => updateQuery(id, folder, offset)} />}
+        {data?.total > data?.limit && items.length > 0 && (
+          <div className="product-pagination" aria-label="Submission pages">
+            <p>{offset + 1}–{offset + items.length} of {data.total}</p>
+            <ProductButton styleType="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - data.limit))}>Previous</ProductButton>
+            <ProductButton styleType="secondary" disabled={offset + data.limit >= data.total} onClick={() => setOffset(offset + data.limit)}>Next</ProductButton>
+          </div>
+        )}
+        {data?.total > 0 && !items.length && offset > 0 && <ProductButton styleType="secondary" onClick={() => setOffset(0)}>Back to latest</ProductButton>}
+        {days > 0 && <div className="inbox-history">
+          <p>{folder === 'spam' ? `Spam history covers the last ${days} days.` : `This inbox shows stored submissions from the last ${days} days.`}</p>
+          {canUpgradeHistory && <UpgradeFeatureButton feature={folder === 'spam' ? 'spam-history' : 'submission-history'} styleType="text">Explore longer history</UpgradeFeatureButton>}
+        </div>}
       </div>
-      <div className="inbox-sort-filters" role="group" aria-label="Submission filters">
-        <label><span>Sort</span>
-          <select value={sort} onChange={event => updateFilters({ sort: event.target.value === 'oldest' ? 'oldest' : '' })}>
-            <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
-          </select>
-        </label>
-        <label><span>{folder === 'spam' ? 'When flagged' : 'When submitted'}</span>
-          <select value={daysFilter} onChange={event => updateFilters({ days: event.target.value })}>
-            <option value="">Any time</option>
-            {historyOptions.map(days => <option key={days} value={days}>Last {days} days</option>)}
-          </select>
-        </label>
-        <label><span>Delivery status</span>
-          <select value={delivery} onChange={event => updateFilters({ delivery: event.target.value })}>
-            <option value="">Any status</option>
-            {deliveryOptions.map(status => <option key={status} value={status}>{deliveryLabels[status]}</option>)}
-          </select>
-        </label>
-        {filtered && <ProductButton styleType="text" onClick={() => updateFilters({ days: '', delivery: '' })}>Clear filters</ProductButton>}
-      </div>
-      {loading && <ProductLoading label={term ? 'Searching submissions…' : folder === 'spam' ? 'Loading spam…' : 'Loading submissions…'} />}
-      <ProductNotice error={error}>{notice}</ProductNotice>
-      {data && !data.total && term && <p className="product-inline-note" role="status">No submissions match your search.</p>}
-      {data && !data.total && !term && filtered && <p className="product-inline-note" role="status">No entries match these filters.</p>}
-      {data && !data.total && !term && !filtered && (folder === 'spam'
-        ? <ProductEmpty icon={ShieldAlert} heading="No spam submissions">Flagged entries will appear here.</ProductEmpty>
-        : <ProductEmpty icon={Inbox} heading="No submissions yet" action={<ProductLink styleType="secondary" to={`/app/forms/${form.id}`}>Open form setup</ProductLink>}>Send a test message or connect your website to see entries here.</ProductEmpty>
-      )}
-      {items.length > 0 && <SubmissionTable key={`table-${folder}`} items={items} columns={visibleColumns} widths={preference.widths} sort={preference.sort} onSort={sortPage}
-        onResize={resizeColumn} onMove={moveColumn} onSelect={id => updateQuery(id, folder, offset)} />}
-      {data?.total > data?.limit && items.length > 0 && (
-        <div className="product-pagination" aria-label="Submission pages">
-          <p>{offset + 1}–{offset + items.length} of {data.total}</p>
-          <ProductButton styleType="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - data.limit))}>Previous</ProductButton>
-          <ProductButton styleType="secondary" disabled={offset + data.limit >= data.total} onClick={() => setOffset(offset + data.limit)}>Next</ProductButton>
-        </div>
-      )}
-      {data?.total > 0 && !items.length && offset > 0 && <ProductButton styleType="secondary" onClick={() => setOffset(0)}>Back to latest</ProductButton>}
-      {days > 0 && <div className="inbox-history">
-        <p>{folder === 'spam' ? `Spam history covers the last ${days} days.` : `This inbox shows stored submissions from the last ${days} days.`}</p>
-        {canUpgradeHistory && <UpgradeFeatureButton feature={folder === 'spam' ? 'spam-history' : 'submission-history'} styleType="text">Explore longer history</UpgradeFeatureButton>}
-      </div>}
       {active && <SubmissionDialog key={active} form={form} id={active} workspaceId={session.workspace.id} canManage={canManage}
-        onClose={() => updateQuery(null, folder, offset, true)} onChanged={changed} onDeliverySettled={reload} />}
+        onClose={closeDetail} onChanged={changed} onDeliverySettled={reload} />}
       {showExport && <SubmissionExport key={`export-${folder}`} form={form} folder={folder} onClose={() => setShowExport(false)} />}
     </section>
   );

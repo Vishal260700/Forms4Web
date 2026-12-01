@@ -1,4 +1,4 @@
-import { KeyRound, Plus } from 'lucide-react';
+import { KeyRound, Plus, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductCopy, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
@@ -110,55 +110,57 @@ export default function WorkspaceApiKeys({ session }) {
       <ProductSectionHeader title="API keys" action={<ProductLink to="/docs/submissions-api" styleType="secondary">API reference</ProductLink>}>
         Connect your server to your own forms with scoped credentials.
       </ProductSectionHeader>
-      <div className={paid ? undefined : 'product-compose-grid'}>
-        <section className="product-panel">
-          <div className="product-panel-heading">
-            <div>
-              <h2>Workspace keys</h2>
-              {keys.data && <p>{availableKeys.length} active {availableKeys.length === 1 ? 'key' : 'keys'} · {availableKeys.length + revokedKeys.length} total</p>}
-            </div>
+      <section className="product-panel">
+        <div className="product-panel-heading">
+          <div>
+            <h2>Workspace keys</h2>
+            {keys.data && <p>{availableKeys.length} active {availableKeys.length === 1 ? 'key' : 'keys'} · {availableKeys.length + revokedKeys.length} total</p>}
+          </div>
+          <div className="product-key-actions">
+            {!paid && <UpgradeFeatureButton feature="api-keys" renderTrigger={open => (
+              <button type="button" className="product-pill" aria-haspopup="dialog" onClick={open}>
+                <Sparkles size={13} aria-hidden="true" /> Upgrade
+              </button>
+            )} />}
             <ProductButton aria-haspopup="dialog" disabled={!canCreate} onClick={() => setCreating(true)}><Plus size={17} aria-hidden="true" /> New API key</ProductButton>
           </div>
-          {keys.loading && <ProductLoading label="Loading keys…" />}
-          <ProductNotice error={keys.error} />
-          {keys.error && <ProductButton styleType="secondary" onClick={keys.reload}>Try again</ProductButton>}
-          {paid && forms.loading && <ProductLoading label="Loading form access options…" />}
-          {paid && forms.error && <><ProductNotice error={forms.error} /><ProductButton styleType="secondary" onClick={forms.reload}>Reload forms</ProductButton></>}
-          {paid && atLimit && <p className="product-inline-note">This workspace can have up to {keyLimit} active keys. Revoke {keysToRevoke === 1 ? 'a key' : `${keysToRevoke} keys`} to make room.</p>}
-          {keys.data && !availableKeys.length && <ProductEmpty icon={KeyRound} heading={revokedKeys.length ? 'No active API keys' : 'No API keys'}>
-            {paid ? 'Create a key to use the Submissions API.' : 'Upgrade to Pro or Agency to create API keys.'}
-          </ProductEmpty>}
-          {availableKeys.length > 0 && (
-            <ul className="product-team-list">
-              {availableKeys.map((key) => {
-                const formName = key.formId ? availableForms.find((form) => form.id === key.formId)?.name || 'One form' : 'All forms';
-                const permissions = [...supportedScopes, serverScope].filter(scope => key.scopes.includes(scope.id)).map(scope => scope.title);
-                return <li key={key.id}>
-                  <div className="product-row-grow">
-                    <strong>{key.name}</strong>
-                    <small><code>{key.prefix}…</code> · {formName}</small>
-                    <small>{permissions.join(' · ')}</small>
-                    <small>Last used {key.lastUsedAt ? productDate(key.lastUsedAt) : 'never'}</small>
-                  </div>
-                  <RevokeKey apiKey={key} onChanged={keys.reload} />
-                </li>;
-              })}
-            </ul>
-          )}
-          {revokedKeys.length > 0 && <details className="form-settings-divider">
-            <summary>Revoked keys ({revokedKeys.length})</summary>
-            <ul className="product-team-list">
-              {revokedKeys.map(key => <li key={key.id}>
-                <div className="product-row-grow"><strong>{key.name}</strong><small><code>{key.prefix}…</code></small></div>
-                <small>Revoked <time dateTime={key.revokedAt}>{productDate(key.revokedAt)}</time></small>
-              </li>)}
-            </ul>
-          </details>}
-        </section>
-        {!paid && (
-          <aside className="product-panel product-side-note"><h2>Available on Pro and Agency</h2><p>These plans include authenticated access to the Submissions API.</p><UpgradeFeatureButton feature="api-keys">Compare plans</UpgradeFeatureButton></aside>
+        </div>
+        {keys.loading && <ProductLoading label="Loading keys…" />}
+        <ProductNotice error={keys.error} />
+        {keys.error && <ProductButton styleType="secondary" onClick={keys.reload}>Try again</ProductButton>}
+        {paid && forms.loading && <ProductLoading label="Loading form access options…" />}
+        {paid && forms.error && <><ProductNotice error={forms.error} /><ProductButton styleType="secondary" onClick={forms.reload}>Reload forms</ProductButton></>}
+        {paid && atLimit && <p className="product-inline-note">This workspace can have up to {keyLimit} active keys. Revoke {keysToRevoke === 1 ? 'a key' : `${keysToRevoke} keys`} to make room.</p>}
+        {keys.data && !availableKeys.length && <ProductEmpty icon={KeyRound} heading={revokedKeys.length ? 'No active API keys' : 'No API keys'}>
+          {paid ? 'Create a key to use the Submissions API.' : 'Upgrade to Pro or Agency to create API keys.'}
+        </ProductEmpty>}
+        {availableKeys.length > 0 && (
+          <ul className="product-team-list">
+            {availableKeys.map((key) => {
+              const formName = key.formId ? availableForms.find((form) => form.id === key.formId)?.name || 'One form' : 'All forms';
+              const permissions = [...supportedScopes, serverScope].filter(scope => key.scopes.includes(scope.id)).map(scope => scope.title);
+              return <li key={key.id}>
+                <div className="product-row-grow">
+                  <strong>{key.name}</strong>
+                  <small><code>{key.prefix}…</code> · {formName}</small>
+                  <small>{permissions.join(' · ')}</small>
+                  <small>Last used {key.lastUsedAt ? productDate(key.lastUsedAt) : 'never'}</small>
+                </div>
+                <RevokeKey apiKey={key} onChanged={keys.reload} />
+              </li>;
+            })}
+          </ul>
         )}
-      </div>
+        {revokedKeys.length > 0 && <details className="form-settings-divider">
+          <summary>Revoked keys ({revokedKeys.length})</summary>
+          <ul className="product-team-list">
+            {revokedKeys.map(key => <li key={key.id}>
+              <div className="product-row-grow"><strong>{key.name}</strong><small><code>{key.prefix}…</code></small></div>
+              <small>Revoked <time dateTime={key.revokedAt}>{productDate(key.revokedAt)}</time></small>
+            </li>)}
+          </ul>
+        </details>}
+      </section>
       {creating && <ApiKeyDialog forms={availableForms} canCreate={canCreate} onChanged={keys.reload} onClose={() => setCreating(false)} />}
     </>
   );

@@ -992,6 +992,44 @@ test("the queue skips changed and over-limit targets without delaying inbound em
   }
 });
 
+test("a pause and resume also cancel a webhook waiting to start its outbound request", async t => {
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const outgoing = [];
+  let started = 0;
+  const { call, auth, form, db, plan } = await start(t, { webhookSend: async (job, canSend) => {
+    if (++started === 1) await waiting;
+    if (!await canSend()) return "canceled";
+    outgoing.push(job.body.fields.message);
+    return 200;
+  } });
+  try {
+    const { cookie, workspace } = await auth("pause-before-request@example.test");
+    plan(workspace, "pro");
+    const record = await form(cookie);
+    const path = `/forms/${record.id}/integrations`;
+    const created = await call(path, { cookie, json: { format: "json", url: "https://receiver.example.test/queue" } });
+    assert.equal(created.status, 201);
+    const { id } = created.data.destinations[0];
+    const submit = message => call("/submit", { json: { access_key: record.accessKey, message } });
+    const first = await submit("Waiting to send");
+    assert.equal(first.status, 200);
+    await waitFor(() => started === 1);
+    for (const enabled of [false, true]) {
+      assert.equal((await call(`${path}/${id}`, { method: "PATCH", cookie, json: { enabled } })).status, 200);
+    }
+    const second = await submit("Accepted after resuming");
+    assert.equal(second.status, 200);
+    release();
+    const status = db.prepare("SELECT status FROM dispatch_jobs WHERE submission_id = ? AND kind = 'webhook'");
+    await waitFor(() => status.get(second.data.submissionId)?.status === "delivered");
+    assert.equal(status.get(first.data.submissionId).status, "canceled");
+    assert.deepEqual(outgoing, ["Accepted after resuming"]);
+  } finally {
+    release();
+  }
+});
+
 test("pausing preserves destinations and resuming delivers only new submissions", async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });

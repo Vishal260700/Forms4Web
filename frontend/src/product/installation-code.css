@@ -1,0 +1,30 @@
+.installation-examples > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: .65rem;
+  min-block-size: 2.75rem;
+  padding-block: .25rem;
+  border-radius: .4rem;
+  cursor: pointer;
+  list-style: none;
+}
+.installation-examples > summary::-webkit-details-marker { display: none; }
+.installation-examples-summary { min-inline-size: 0; }
+.installation-examples-summary strong { display: block; font-size: 1.13rem; font-weight: 800; }
+.installation-examples-summary small { display: block; margin-top: .15rem; color: var(--product-muted); font-size: .85rem; }
+.installation-examples > summary svg { flex: none; align-self: center; color: var(--product-muted); }
+.installation-examples[open] > summary svg { transform: rotate(180deg); }
+.installation-language-tabs button[aria-selected="true"] {
+  border-color: var(--product-border);
+  background: var(--product-surface);
+  color: var(--product-ink);
+  box-shadow: 0 1px 2px var(--product-shadow);
+}
+.installation-source .token.comment { color: #c4b8d1; }
+.installation-source .token.tag { color: #ffb9cc; }
+.installation-source .token.attr-name, .installation-source .token.number { color: #ffe1a0; }
+.installation-source .token.string, .installation-source .token.attr-value { color: #b4e7c1; }
+.installation-source .token.keyword, .installation-source .token.boolean { color: #dcc6ff; }
+.installation-source .token.function, .installation-source .token.class-name { color: #aedbfb; }
+.installation-source .token.punctuation, .installation-source .token.operator { color: #dcd2ed; }

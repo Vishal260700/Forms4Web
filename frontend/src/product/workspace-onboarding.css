@@ -40,6 +40,7 @@
   line-height: 1.08;
   letter-spacing: -.05em;
   margin: 0 0 12px;
+  overflow-wrap: anywhere;
 }
 .onboarding-content h1:focus { outline: none; }
 .onboarding-content > p { margin: 0; max-width: 40ch; color: #514865; font-size: 1rem; line-height: 1.6; }
@@ -71,6 +72,8 @@
 .onboarding-choices input { accent-color: #6b42cd; }
 .onboarding-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .onboarding-actions button:last-child { margin-inline-start: auto; }
+.onboarding-content > .onboarding-actions { margin-top: 24px; }
+.onboarding-content > .onboarding-actions button:last-child { margin-inline-start: 0; }
 .onboarding-stage {
   position: relative;
   display: grid;

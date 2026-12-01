@@ -1,5 +1,6 @@
 import { day } from "./config.js";
 import { id } from "./primitives.js";
+import { activityCalendar } from "./activity-calendar.js";
 
 const batchSize = 128;
 const pollInterval = 2000;
@@ -28,9 +29,16 @@ export function createAnalytics(config, store, reportProgress) {
   const insertEvent = db.prepare(`
     INSERT INTO analytics_events (id, form_id, event_day, accepted, queued_at) VALUES (?, ?, ?, ?, ?)
   `);
+  const recordMinute = db.prepare(`
+    INSERT INTO workspace_activity_minutes (workspace, event_minute, submissions, spam) VALUES (?, ?, ?, ?)
+    ON CONFLICT (workspace, event_minute) DO UPDATE SET
+      submissions = workspace_activity_minutes.submissions + excluded.submissions,
+      spam = workspace_activity_minutes.spam + excluded.spam
+  `);
 
-  function enqueue(formId, createdAt, accepted) {
-    return insertEvent.run(id(), formId, createdAt.slice(0, 10), Number(accepted), Date.now());
+  async function enqueue(formId, workspace, createdAt, accepted) {
+    await insertEvent.run(id(), formId, createdAt.slice(0, 10), Number(accepted), Date.now());
+    await recordMinute.run(workspace, createdAt.slice(0, 16), Number(accepted), Number(!accepted));
   }
 
   async function read(formId, days) {
@@ -46,25 +54,64 @@ export function createAnalytics(config, store, reportProgress) {
     return { start, end, days: activityDays(rows) };
   }
 
-  async function readWorkspace(workspace, days) {
-    const { start, end } = activityWindow(days);
-    const bounds = [workspace, start, end];
-    const rows = await db.prepare(`
-      SELECT event_day, SUM(submissions) AS submissions, SUM(spam) AS spam FROM (
-        SELECT activity.event_day, activity.submissions, activity.spam FROM forms
-        JOIN form_activity_daily activity ON activity.form_id = forms.id
-        WHERE forms.workspace = ? AND activity.event_day BETWEEN ? AND ?
-        UNION ALL
-        SELECT events.event_day, events.accepted, 1 - events.accepted FROM forms
-        JOIN analytics_events events ON events.form_id = forms.id
-        WHERE forms.workspace = ? AND events.event_day BETWEEN ? AND ?
-        UNION ALL
-        SELECT event_day, submissions, spam FROM archived_form_activity_daily
-        WHERE workspace = ? AND event_day BETWEEN ? AND ?
+  function readBuckets(workspace, calendar, source, values) {
+    const { start, end, transfers } = calendar;
+    // Existing UTC rollups include all historical activity. Move only the events with recorded minutes.
+    if (!transfers.length) return db.prepare(`
+      SELECT period, CAST(SUM(submissions) AS BIGINT) AS submissions, CAST(SUM(spam) AS BIGINT) AS spam
+      FROM (${source}) AS activity GROUP BY period ORDER BY period
+    `).all(...values);
+    return db.prepare(`
+      WITH moves(start_minute, end_minute, to_period, from_period) AS (
+        VALUES ${transfers.map(() => "(?, ?, ?, ?)").join(", ")}
+      ), shifted AS (
+        SELECT to_period, from_period, SUM(activity.submissions) AS submissions, SUM(activity.spam) AS spam
+        FROM moves JOIN workspace_activity_minutes activity
+          ON activity.workspace = ? AND activity.event_minute >= start_minute AND activity.event_minute < end_minute
+        GROUP BY to_period, from_period
+      )
+      SELECT period, CAST(SUM(submissions) AS BIGINT) AS submissions, CAST(SUM(spam) AS BIGINT) AS spam
+      FROM (
+        ${source}
+        UNION ALL SELECT to_period, submissions, spam FROM shifted
+        UNION ALL SELECT from_period, -submissions, -spam FROM shifted
       ) AS activity
-      GROUP BY event_day ORDER BY event_day
-    `).all(...bounds, ...bounds, ...bounds);
-    return { start, end, days: activityDays(rows) };
+      WHERE period BETWEEN ? AND ?
+      GROUP BY period HAVING SUM(submissions) > 0 OR SUM(spam) > 0
+      ORDER BY period
+    `).all(...transfers.flat(), workspace, ...values, start, end);
+  }
+
+  async function readWorkspace(workspace, days, timeZone) {
+    const calendar = activityCalendar(Date.now(), timeZone, days);
+    const { start, end } = calendar;
+    const bounds = [workspace, start, end];
+    const rows = await readBuckets(workspace, calendar, `
+      SELECT activity.event_day AS period, activity.submissions, activity.spam FROM forms
+      JOIN form_activity_daily activity ON activity.form_id = forms.id
+      WHERE forms.workspace = ? AND activity.event_day BETWEEN ? AND ?
+      UNION ALL
+      SELECT events.event_day, events.accepted, 1 - events.accepted FROM forms
+      JOIN analytics_events events ON events.form_id = forms.id
+      WHERE forms.workspace = ? AND events.event_day BETWEEN ? AND ?
+      UNION ALL
+      SELECT event_day, submissions, spam FROM archived_form_activity_daily
+      WHERE workspace = ? AND event_day BETWEEN ? AND ?
+    `, [...bounds, ...bounds, ...bounds]);
+    return { start, end, days: rows.map(({ period, submissions, spam }) => ({ date: period, submissions, spam })) };
+  }
+
+  async function readWorkspaceMonths(workspace, asOf, includeOverview, timeZone) {
+    const calendar = activityCalendar(asOf, timeZone, 12, true);
+    const filterPeriod = includeOverview || timeZone;
+    const filter = filterPeriod ? "AND period BETWEEN ? AND ?" : "";
+    const bounds = filterPeriod ? [workspace, calendar.start, calendar.end] : [workspace];
+    const rows = await readBuckets(workspace, calendar, `
+      SELECT period, count AS submissions, 0 AS spam FROM usage WHERE workspace = ? ${filter}
+      UNION ALL
+      SELECT period, 0 AS submissions, count AS spam FROM spam_usage WHERE workspace = ? ${filter}
+    `, [...bounds, ...bounds]);
+    return { activity: rows.slice(-12), ...(timeZone && { activityPeriod: calendar.end }) };
   }
 
   async function archiveForm(formId, workspace) {
@@ -166,5 +213,5 @@ export function createAnalytics(config, store, reportProgress) {
     await running;
   }
 
-  return { enqueue, read, readWorkspace, archiveForm, flush, launch, stop };
+  return { enqueue, read, readWorkspace, readWorkspaceMonths, archiveForm, flush, launch, stop };
 }

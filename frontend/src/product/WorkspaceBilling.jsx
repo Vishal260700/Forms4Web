@@ -1,11 +1,10 @@
-import { ArrowUpRight, CreditCard, FileDown, Gauge, HardDrive, Mail, Plus, ReceiptText, Sparkles, UsersRound } from 'lucide-react';
+import { ArrowUpRight, CreditCard, Gauge, HardDrive, Mail, Plus, ReceiptText, Sparkles, UsersRound } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { planName } from '../content/plans';
-import { policies } from '../content/policies';
 import { productApi, useProductAction, useProductResource } from './api';
 import { checkoutSubtotal, formatBillingAmount } from './billing-money';
-import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { ProductButton, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UserJotButton, useWorkspaceUserJot } from './WorkspaceUserJot';
 import WorkspaceBillingDetails from './WorkspaceBillingDetails';
@@ -101,17 +100,6 @@ function CurrentSubscription({ subscription, workspacePlan, loading, children })
       Stripe shows the {planName(plan)} plan. Workspace access updates after billing sync.
     </p>}
   </>;
-}
-
-function downloadProcessingOverview() {
-  const { summary, sections } = policies.dpa;
-  const text = ['Forms for Web — Data processing overview', summary, ...sections.map(([title, paragraph]) => title + '\n' + paragraph)].join('\n\n');
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'forms4web-data-processing-overview.txt';
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 function AddonRows({ interval, rates, checkoutPrices, children, target }) {
@@ -321,21 +309,21 @@ function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpda
 }
 
 function UsageCard({ workspace }) {
+  const resetDate = useProductDate();
   const { data, error, reload } = useProductResource(`/dashboard/usage?workspace=${encodeURIComponent(workspace.id)}`, workspace.id, 15_000);
   const usage = data?.usage ?? workspace.submissionUsage;
   const used = usage?.used ?? workspace.submissionsUsed ?? 0;
   const limit = usage?.limit ?? workspace.submissionLimit ?? 0;
-  const resetText = usage?.resetsAt && new Date(usage.resetsAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric', timeZone: 'UTC' });
 
   return (
     <section className="product-panel product-billing-usage">
       <div className="product-panel-heading">
-        <div><h2>Usage this month</h2><p>Accepted submissions across this workspace</p></div>
+        <div><h2>Monthly submission usage</h2><p>Accepted submissions across this workspace</p></div>
         <span className="product-icon-tile" data-color="mint"><Gauge size={21} aria-hidden="true" /></span>
       </div>
       <p className="product-billing-status"><strong>{used.toLocaleString()}</strong>{limit > 0 ? `of ${limit.toLocaleString()} submissions` : 'submissions'}</p>
       {limit > 0 && <progress aria-label="Monthly submission usage" max={limit} value={Math.min(used, limit)} />}
-      {resetText && <p className="product-field-hint">Resets <time dateTime={usage.resetsAt}>{resetText}</time> at 00:00 UTC</p>}
+      {usage?.resetsAt && <p className="product-field-hint">Resets <time dateTime={usage.resetsAt}>{resetDate(usage.resetsAt)}</time></p>}
       {error && <div className="product-actions"><ProductButton styleType="text" onClick={reload}>Refresh usage</ProductButton></div>}
     </section>
   );
@@ -345,9 +333,15 @@ function PendingCheckout({ workspaceId, returned, onRefresh, onResolved }) {
   const path = '/billing/checkout/pending';
   const { data, error, reload } = useProductResource(path, workspaceId);
   const action = useProductAction();
-  const [discardReference, setDiscardReference] = useState(null);
+  const [discard, setDiscard] = useState(null);
   const [notice, setNotice] = useState('');
   const reference = data?.reference;
+  const selection = data?.selection;
+  const editing = Boolean(discard?.selection);
+  const selectedAddons = selection ? addons.flatMap(({ sku, label }) => {
+    const quantity = sku === 'whiteLabel' ? Number(selection.whiteLabel) : selection.capacityPacks[sku];
+    return quantity > 0 ? [{ sku, label, quantity }] : [];
+  }) : [];
 
   function refresh() {
     action.clearError();
@@ -355,18 +349,24 @@ function PendingCheckout({ workspaceId, returned, onRefresh, onResolved }) {
     onRefresh();
   }
 
-  async function resolve(operation, currentReference) {
+  async function resolve(operation, currentReference, selectionToEdit) {
     setNotice('');
     return action.run(async () => {
       const result = await productApi(path, { method: 'POST', body: { action: operation, reference: currentReference } });
-      if (result.url) {
+      if (operation === 'resume' && result.url) {
         goToStripe(result.url);
         return;
       }
-      setNotice(operation === 'discard' ? 'Checkout discarded. You can choose a new plan.' : 'Checkout expired. You can choose a new plan.');
+      if (result.expired !== true) throw new Error('Billing could not verify that the payment link expired. Refresh checkout and try again.');
+      if (!selectionToEdit) setNotice(operation === 'discard' ? 'Checkout discarded. You can choose a new plan.' : 'Checkout expired. You can choose a new plan.');
       reload();
-      onResolved();
+      if (operation === 'resume') onResolved();
     });
+  }
+
+  function confirmDiscard(selectionToEdit) {
+    action.clearError();
+    setDiscard({ reference, selection: selectionToEdit });
   }
 
   return <>
@@ -376,28 +376,43 @@ function PendingCheckout({ workspaceId, returned, onRefresh, onResolved }) {
       <ProductButton styleType="text" onClick={refresh}>Refresh checkout</ProductButton>
     </>}
     {reference && <div className="product-workspace-callout">
-      <div><strong>Pending checkout</strong><p>Continue with your selection or discard it to choose a different plan or add-ons.</p></div>
+      <div className="product-pending-checkout-summary">
+        <strong>Pending checkout</strong>
+        {selection ? <>
+          <p>{planName(selection.plan)} · {selection.interval === 'year' ? 'Yearly' : 'Monthly'}</p>
+          {selectedAddons.length > 0 && <ul className="product-upgrade-benefits" aria-label="Selected checkout add-ons">
+            {selectedAddons.map(({ sku, label, quantity }) => <li key={sku}>{label}{sku === 'whiteLabel' ? '' : ` × ${quantity.toLocaleString()}`}</li>)}
+          </ul>}
+          {selection.quote && <p className="product-field-hint">Reserved subtotal {formatBillingAmount(selection.quote.subtotal, selection.quote.currency)} before taxes or discounts.</p>}
+        </> : <p>Continue with your selection or discard it to choose a different plan or add-ons.</p>}
+      </div>
       <div className="product-actions">
         <ProductButton styleType="secondary" disabled={action.busy} onClick={() => void resolve('resume', reference)}>Continue checkout</ProductButton>
-        <ProductButton styleType="text" disabled={action.busy} onClick={() => { action.clearError(); setDiscardReference(reference); }}>Discard checkout</ProductButton>
+        {selection && selection.plan !== 'starter' &&
+          <ProductButton styleType="secondary" disabled={action.busy} onClick={() => confirmDiscard(selection)}>Edit selection</ProductButton>}
+        <ProductButton styleType="text" disabled={action.busy} onClick={() => confirmDiscard(null)}>Discard checkout</ProductButton>
       </div>
     </div>}
-    {!discardReference && action.error && <>
+    {!discard && action.error && <>
       <ProductNotice error={action.error} />
       {action.error.status === 409 && <ProductButton styleType="text" onClick={refresh}>Refresh checkout</ProductButton>}
     </>}
-    {discardReference && <WorkspaceDialog title="Discard this checkout?"
-      description="This checkout link will expire. You can start a new checkout with a different selection."
-      busy={action.busy} onClose={() => { setDiscardReference(null); action.clearError(); }}>
+    {discard && <WorkspaceDialog title={editing ? 'Edit your checkout selection?' : 'Discard this checkout?'}
+      description={editing ? 'The current payment link will expire. Review your plan and add-ons at current prices before starting a new checkout.' :
+        'This checkout link will expire. You can start a new checkout with a different selection.'}
+      busy={action.busy} onClose={() => { setDiscard(null); action.clearError(); }}>
       {close => <>
         <ProductNotice error={action.error} />
         <div className="product-actions">
           <ProductButton styleType="secondary" disabled={action.busy} onClick={close} data-initial-focus>Keep checkout</ProductButton>
           {action.error?.status === 409
             ? <ProductButton styleType="secondary" onClick={() => { close(); refresh(); }}>Refresh checkout</ProductButton>
-            : <ProductButton styleType="danger" disabled={action.busy} onClick={async () => {
-                if (await resolve('discard', discardReference)) close();
-              }}>Discard checkout</ProductButton>}
+            : <ProductButton styleType={editing ? 'primary' : 'danger'} disabled={action.busy} onClick={async () => {
+                if (await resolve('discard', discard.reference, discard.selection)) {
+                  close();
+                  onResolved(discard.selection);
+                }
+              }}>{editing ? 'Expire link and edit' : 'Discard checkout'}</ProductButton>}
         </div>
       </>}
     </WorkspaceDialog>}
@@ -569,6 +584,23 @@ export default function BillingPage({ session, onRefresh }) {
     });
   }
 
+  function checkoutResolved(selection) {
+    if (!selection) {
+      if (checkoutResult === 'cancelled') changeParams(next => next.delete('checkout'));
+      return;
+    }
+    setWhiteLabel(selection.whiteLabel);
+    setCapacity(selection.capacityPacks);
+    action.clearError();
+    portalAction.clearError();
+    changeParams(next => {
+      for (const key of ['checkout', 'addons', 'planChange', 'feature']) next.delete(key);
+      next.set('plan', selection.plan);
+      next.set('cycle', selection.interval === 'year' ? 'annual' : 'monthly');
+      next.set('upgrade', 'true');
+    });
+  }
+
   function refreshBilling() {
     onRefresh();
     status.reload();
@@ -608,9 +640,7 @@ export default function BillingPage({ session, onRefresh }) {
             <SubscriptionPlanSupport portalUnavailable={Boolean(portalAction.error)} otherChanges={canShowAgencyChange} />}
           {status.error && <ProductNotice error={status.error} />}
           {showPortal && !workspace.hasSubscription && <PendingCheckout workspaceId={workspace.id} returned={checkoutResult === 'cancelled'}
-            onRefresh={onRefresh} onResolved={() => {
-              if (checkoutResult === 'cancelled') changeParams(next => next.delete('checkout'));
-            }} />}
+            onRefresh={onRefresh} onResolved={checkoutResolved} />}
           {workspace.whiteLabel && <p className="product-inline-note">Email branding removal is active.</p>}
           {ownedPacks.length > 0 && <ul className="product-upgrade-benefits" aria-label="Active capacity add-ons">{ownedPacks.map(([sku, quantity]) => {
             const addon = addons.find(item => item.sku === sku);
@@ -621,16 +651,6 @@ export default function BillingPage({ session, onRefresh }) {
       </div>
       {showPortal && <InvoiceHistory key={invoiceRevision} />}
       {showPortal && showBillingDetails && <WorkspaceBillingDetails key={workspace.id} workspaceId={workspace.id} onClose={() => setShowBillingDetails(false)} />}
-      <section className="product-panel product-billing-dpa">
-        <div><h2>Data processing agreement</h2><p>{capabilities?.dpaDated ? 'Download a copy dated with today’s UTC date.' : capabilities?.dpaDownload
-          ? 'Download the approved agreement for your records.' : 'Review our processing practices and request the agreement for your organization.'}</p></div>
-        <div className="product-actions">
-          {capabilities?.dpaDownload
-            ? <a className="product-button product-button-secondary" href="/api/billing/dpa"><FileDown size={17} aria-hidden="true" /> Download DPA</a>
-            : <ProductButton styleType="secondary" onClick={downloadProcessingOverview}><FileDown size={17} aria-hidden="true" /> Download overview</ProductButton>}
-          <ProductLink to="/dpa" styleType="text">View data processing details</ProductLink>
-        </div>
-      </section>
       {showAddons && (workspace.hasSubscription
         ? <SubscriptionAddonsDialog canPay={canPay} canManage={canManage} onClose={closeAddons} target={addOnTarget}
             onPortal={openPortal}

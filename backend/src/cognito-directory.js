@@ -70,7 +70,7 @@ export function createCognitoDirectory(config, { db, transaction }, client) {
       }
       if (!existing.Enabled) await call(AdminEnableUserCommand, { Username });
     }
-    const memberships = await db.prepare("SELECT workspace FROM memberships WHERE user_id = ? ORDER BY workspace").all(Username);
+    const memberships = await db.prepare("SELECT workspace FROM memberships WHERE user_id = ? AND active = 1 ORDER BY workspace").all(Username);
     const current = new Set();
     let NextToken;
     do {

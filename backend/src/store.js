@@ -36,6 +36,15 @@ export const archivedFormActivitySchema = `
   CREATE INDEX IF NOT EXISTS archived_form_activity_daily_expiry ON archived_form_activity_daily(event_day);
 `;
 
+export const workspaceActivityMinuteSchema = `
+  CREATE TABLE IF NOT EXISTS workspace_activity_minutes (
+    workspace TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    event_minute TEXT NOT NULL, submissions INTEGER NOT NULL, spam INTEGER NOT NULL,
+    PRIMARY KEY (workspace, event_minute)
+  );
+  CREATE INDEX IF NOT EXISTS workspace_activity_minutes_expiry ON workspace_activity_minutes(event_minute);
+`;
+
 export const smtpUsageSchema = `
   CREATE TABLE IF NOT EXISTS smtp_monthly_usage (
     period TEXT NOT NULL,
@@ -143,6 +152,7 @@ export const applicationSchema = `
     workspace TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     PRIMARY KEY (workspace, user_id)
   );
   CREATE TABLE IF NOT EXISTS invitations (
@@ -526,6 +536,28 @@ export function openStore(path, encryptionKey) {
         db.exec("ALTER TABLE read_api_keys ADD COLUMN revoked_at TEXT");
       }
       db.exec("PRAGMA user_version = 15; COMMIT;");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  if (schemaVersion < 16) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!db.prepare("PRAGMA table_info(memberships)").all().some(column => column.name === "active")) {
+        db.exec("ALTER TABLE memberships ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))");
+      }
+      db.exec("PRAGMA user_version = 16; COMMIT;");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  if (schemaVersion < 17) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(workspaceActivityMinuteSchema);
+      db.exec("PRAGMA user_version = 17; COMMIT;");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;

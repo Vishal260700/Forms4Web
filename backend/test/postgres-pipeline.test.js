@@ -287,8 +287,13 @@ test("PostgreSQL replicas share admission, analytics, delivery, and retention", 
   const dashboardActivity = await first.call(activityPath);
   assert.equal(dashboardActivity.status, 200);
   assert.deepEqual(dashboardActivity.data.days, pending.data.days);
+  const localizedActivity = await first.call(activityPath + "&timeZone=Asia%2FKathmandu");
+  assert.equal(localizedActivity.status, 200);
+  assert.equal(localizedActivity.data.days.reduce((sum, row) => sum + row.submissions, 0), 1);
+  assert.equal(localizedActivity.data.days.reduce((sum, row) => sum + row.spam, 0), 1);
   assert.equal((await second.call(formPath, { method: "DELETE" })).status, 200);
   assert.deepEqual((await first.call(activityPath)).data, dashboardActivity.data);
+  assert.deepEqual((await first.call(activityPath + "&timeZone=Asia%2FKathmandu")).data, localizedActivity.data);
 
   const apiKey = await first.call("/workspace/api-keys", {
     json: { name: "Attribution across replicas", formId: policyId, scopes: ["submissions:read", "submissions:write"] },

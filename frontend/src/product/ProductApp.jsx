@@ -6,16 +6,17 @@ import { productApi, useProductAction, useProductResource } from './api';
 import { ProductBrand, ProductButton, ProductDateProvider, ProductLoading, ProductNotice } from './components';
 import FormWorkspace from './FormWorkspace';
 import FormsLibrary, { LegacyCreateForm } from './FormsLibrary';
-import SecurityPage from './SecurityPage';
 import WorkspaceApiKeys from './WorkspaceApiKeys';
-import { PreferencesPage, ProfilePage, WorkspaceAccountNavigation } from './WorkspaceAccount';
+import { ProfilePage, WorkspaceAccountNavigation } from './WorkspaceAccount';
 import { LinkedEmailsPage } from './WorkspaceLinkedEmails';
 import WorkspaceDashboard from './WorkspaceDashboard';
 import WorkspaceFiles, { WorkspaceFileLink } from './WorkspaceFiles';
 import WorkspaceInvitation from './WorkspaceInvitation';
 import WorkspaceOnboarding from './WorkspaceOnboarding';
 import WorkspaceShell from './WorkspaceShell';
-import { BillingPage, TeamPage } from './WorkspaceSettings';
+import BillingPage from './WorkspaceBilling';
+import { WorkspaceSettingsPage } from './WorkspaceSettings';
+import TeamPage from './WorkspaceTeam';
 import './product.css';
 
 const googleSignInMessages = new Map([
@@ -29,11 +30,10 @@ const workspaceTitles = new Map([
   ['/app/forms', 'Forms'],
   ['/app/files', 'File manager'],
   ['/app/billing', 'Billing & usage'],
-  ['/app/account/team', 'Team'],
+  ['/app/account/team', 'Team management'],
+  ['/app/workspace', 'Workspace settings'],
   ['/app/account/emails', 'Linked emails'],
   ['/app/account/profile', 'My account'],
-  ['/app/account/preferences', 'Preferences'],
-  ['/app/account/security', 'Security'],
   ['/app/api-keys', 'API keys'],
 ]);
 const formTabTitles = { setup: 'Form setup', settings: 'Form settings', submissions: 'Submissions', integrations: 'Integrations' };
@@ -218,15 +218,16 @@ export default function ProductApp() {
           <Route path="files" element={<WorkspaceFiles session={session} onChanged={refreshSession} />} />
           <Route path="files/:fileId" element={<WorkspaceFileLink session={session} onSession={updateSession} />} />
           <Route path="team" element={<Navigate to="/app/account/team" replace />} />
+          <Route path="account/team" element={<TeamPage session={session} />} />
+          <Route path="workspace" element={<WorkspaceSettingsPage session={session} onSession={updateSession} />} />
+          <Route path="billing" element={<BillingPage session={session} onRefresh={refreshSession} />} />
           <Route path="account" element={<Navigate to="/app/account/profile" replace />} />
           <Route path="account/api-keys" element={<Navigate to="/app/api-keys" replace />} />
+          <Route path="account/security" element={<Navigate to="/app/account/profile#security" replace />} />
+          <Route path="account/preferences" element={<Navigate to="/app/account/profile#preferences" replace />} />
           <Route element={<WorkspaceAccountNavigation session={session}><Outlet /></WorkspaceAccountNavigation>}>
-            <Route path="account/team" element={<TeamPage session={session} onSession={updateSession} />} />
             <Route path="account/emails" element={<LinkedEmailsPage session={session} />} />
             <Route path="account/profile" element={<ProfilePage session={session} onSession={updateSession} />} />
-            <Route path="account/preferences" element={<PreferencesPage session={session} onSession={updateSession} />} />
-            <Route path="account/security" element={<SecurityPage session={session} onSession={updateSession} />} />
-            <Route path="billing" element={<BillingPage session={session} onRefresh={refreshSession} />} />
             <Route path="api-keys" element={session.workspace.role === 'owner' ? <WorkspaceApiKeys session={session} /> : <Navigate to="/app" replace />} />
           </Route>
           <Route path="*" element={<Navigate to="/app" replace />} />

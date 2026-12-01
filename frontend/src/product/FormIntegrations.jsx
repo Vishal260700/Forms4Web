@@ -5,6 +5,7 @@ import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductCopy, ProductLoading, ProductNotice } from './components';
 import GooglePickerSettings from './GooglePickerSettings';
 import GoogleSheetsSettings from './GoogleSheetsSettings';
+import IntegrationDeliverySwitch from './IntegrationDeliverySwitch';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import { useWorkspaceUserJot } from './WorkspaceUserJot';
@@ -19,6 +20,27 @@ const integrations = [
   { id: 'notion', name: 'Notion', icon: BookOpen, color: 'lilac', description: 'Create a database entry for each new submission.', guide: '/integrations/notion' },
   { id: 'airtable', name: 'Airtable', icon: Blocks, color: 'sky', description: 'Route submissions to a table in your Airtable base.', guide: '/integrations/airtable', upcoming: true },
 ];
+const switchSetupProviders = new Set(['telegram', 'slack', 'discord', 'json']);
+
+function IntegrationCardControl({ id, name, description, paid, connected, resume, busy, delivery, onOpen }) {
+  const showSetupSwitch = switchSetupProviders.has(id) && !connected;
+  if (!paid && !connected) {
+    return <UpgradeFeatureButton feature={id === 'json' ? 'webhooks' : id} title={name} description={description}
+      renderTrigger={showSetupSwitch ? open => <IntegrationDeliverySwitch name={name} enabled={false}
+        disabled={busy} opensDialog onChange={open} /> : undefined}>
+      {id === 'google-sheets' ? 'Connect Google Sheets' : `Unlock ${name}`}
+    </UpgradeFeatureButton>;
+  }
+
+  const action = connected ? 'Manage' : id === 'google-sheets' ? 'Connect' : 'Set up';
+  return <>
+    {(showSetupSwitch || delivery) && <IntegrationDeliverySwitch name={delivery?.name ?? name} enabled={delivery?.enabled ?? false}
+      disabled={busy} opensDialog={showSetupSwitch} onChange={delivery?.onChange ?? onOpen} />}
+    {!showSetupSwitch && <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy} onClick={onOpen}>
+      {resume ? 'Resume Telegram setup' : `${action} ${name}`}
+    </ProductButton>}
+  </>;
+}
 
 function IntegrationRequest({ onClose }) {
   const { open, busy } = useWorkspaceUserJot();
@@ -49,7 +71,7 @@ function IntegrationRequest({ onClose }) {
   </WorkspaceDialog>;
 }
 
-function IntegrationEditor({ integration, destination, customHeaders, onSave, onCancel, busy }) {
+function IntegrationEditor({ integration, destination, customHeaders, onSave, onCancel, busy, focusEndpoint }) {
   const canConfigureHeaders = customHeaders && integration.id === 'json' && destination?.id !== 'legacy';
   const isNotion = integration.id === 'notion';
   const [headers, setHeaders] = useState(() => (destination?.headerNames ?? []).map(name => ({
@@ -80,12 +102,12 @@ function IntegrationEditor({ integration, destination, customHeaders, onSave, on
   return <form className="product-fields" onSubmit={submit}>
     {destination?.id !== 'legacy' && <label>Destination name <span className="product-field-hint">Optional</span><input name="name" maxLength={80} placeholder={integration.name} defaultValue={destination?.name || ''} /></label>}
     {!isNotion && !destination?.managed && <label>{integration.endpoint}
-      <input name="url" type={integration.id === 'telegram' ? 'password' : 'url'} autoComplete="off" spellCheck={false} maxLength={2000} placeholder={integration.id === 'telegram' ? 'https://api.telegram.org/bot…/sendMessage' : 'https://'} required={!destination} />
+      <input name="url" type={integration.id === 'telegram' ? 'password' : 'url'} autoComplete="off" spellCheck={false} maxLength={2000} placeholder={integration.id === 'telegram' ? 'https://api.telegram.org/bot…/sendMessage' : 'https://'} required={!destination} data-initial-focus={focusEndpoint || undefined} />
       {destination && <span className="product-field-hint">Leave blank to keep the saved endpoint on {destination.hostname}.</span>}
     </label>}
     {isNotion && <>
       <label>Notion connection token
-        <input name="notionToken" type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!destination} />
+        <input name="notionToken" type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!destination} data-initial-focus={focusEndpoint || undefined} />
         <span className="product-field-hint">{destination ? 'Leave blank to keep the saved token.' : 'Use an internal connection with Read content and Insert content access to the database.'}</span>
       </label>
       <label>Notion data source ID
@@ -195,15 +217,18 @@ function readTelegramSetup(key) {
 
 export default function FormIntegrations({ form, session }) {
   const path = `/forms/${encodeURIComponent(form.id)}/integrations`;
+  const sheetPath = `/forms/${encodeURIComponent(form.id)}/google-sheets`;
   const telegramStorageKey = `forms4web:telegram:${session.user.id}:${session.workspace.id}:${form.id}`;
   const { data: loaded, error, loading, reload: reloadIntegrations } = useProductResource(path);
-  const sheets = useProductResource(`/forms/${encodeURIComponent(form.id)}/google-sheets`);
+  const sheetResource = useProductResource(sheetPath);
   const action = useProductAction();
   const [query, setQuery] = useSearchParams();
   const [saved, setSaved] = useState(null);
+  const [savedSheets, setSavedSheets] = useState(null);
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(null);
   const [notice, setNotice] = useState('');
+  const [inlineDelivery, setInlineDelivery] = useState(null);
   const [telegramSetup, setTelegramSetup] = useState(null);
   const [pendingTelegram, setPendingTelegram] = useState(() => readTelegramSetup(telegramStorageKey));
   const [requesting, setRequesting] = useState(false);
@@ -211,6 +236,15 @@ export default function FormIntegrations({ form, session }) {
   const selectedId = selected || (query.has('google-sheets') ? 'google-sheets' : null);
   const integration = integrations.find(item => item.id === selectedId);
   const data = saved?.path === path ? saved.data : loaded;
+  const sheets = {
+    ...sheetResource,
+    data: savedSheets?.path === sheetPath ? savedSheets.data : sheetResource.data,
+    reload() {
+      setSavedSheets(null);
+      sheetResource.reload();
+    },
+  };
+  const sheetStatus = sheets.data?.connection?.status;
   const canAdd = Boolean(data && data.used < data.limit);
   const isPaid = Boolean(data?.limit);
   const destinations = data?.destinations || [];
@@ -244,8 +278,19 @@ export default function FormIntegrations({ form, session }) {
   function edit(id) {
     action.clearError();
     setNotice('');
+    setInlineDelivery(null);
     setEditing(id);
     setTelegramSetup(null);
+  }
+
+  function openIntegration(id, connected, resume) {
+    const directSetup = canAdd && !connected && id !== 'google-sheets' && !(id === 'telegram' && data.managedTelegram);
+    edit(directSetup ? 'new' : null);
+    setSelected(id);
+    if (resume) {
+      setTelegramSetup(pendingTelegram);
+      checkTelegramConnection(pendingTelegram);
+    }
   }
 
   function close() {
@@ -332,9 +377,17 @@ export default function FormIntegrations({ form, session }) {
     });
   }
 
-  function setDelivery(item, enabled) {
+  function setDelivery(item, enabled, inline = false) {
+    const sheet = item === null;
+    setInlineDelivery(inline ? (sheet ? 'google-sheets' : item.format) : null);
     setNotice('');
     void action.run(async () => {
+      if (sheet) {
+        const next = await productApi(sheetPath, { method: 'PATCH', body: { enabled } });
+        setSavedSheets({ path: sheetPath, data: next });
+        setNotice(next.connection?.status === 'paused' ? 'Google Sheets delivery paused.' : 'Google Sheets delivery resumed.');
+        return;
+      }
       const next = await productApi(`${path}/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: { enabled } });
       setSaved({ path, data: next });
       const active = next.destinations.some(destination => destination.id === item.id && destination.active);
@@ -345,17 +398,17 @@ export default function FormIntegrations({ form, session }) {
     });
   }
 
-  function connectionState(id) {
+  function connectionState(id, connected) {
     if (id === 'telegram' && canResumeTelegram) return 'Setup pending';
     if (id === 'google-sheets') {
       const connection = sheets.data?.connection;
       if (!connection && !sheets.data?.pending) return null;
       if (!isPaid) return 'Paused by plan';
+      if (!sheets.data.configured) return 'Unavailable';
       if (connection?.status === 'paused') return 'Paused';
       if (connection?.status === 'needs_reconnect') return 'Reconnect needed';
       return connection ? 'Configured' : 'Setup pending';
     }
-    const connected = destinations.filter(item => item.format === id);
     if (connected.some(item => item.active)) return 'Configured';
     if (connected.some(item => item.enabled && item.available !== false)) return 'Paused by plan';
     if (connected.some(item => item.enabled)) return 'Bot unavailable';
@@ -374,8 +427,18 @@ export default function FormIntegrations({ form, session }) {
     {error && <div className="product-actions"><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></div>}
     {data && <div className="form-integration-grid">
       {integrations.map(({ id, name, icon: Icon, color, description, guide, upcoming }) => {
-        const connected = connectionState(id);
+        const matching = destinations.filter(item => item.format === id);
+        const connected = connectionState(id, matching);
         const resume = id === 'telegram' && canResumeTelegram;
+        const single = matching.length === 1 ? matching[0] : null;
+        const canToggle = isPaid && (id === 'google-sheets'
+          ? sheets.data?.available && (sheetStatus === 'active' || sheetStatus === 'paused')
+          : Boolean(single));
+        const delivery = canToggle ? {
+          name: single?.name ?? name,
+          enabled: single?.enabled ?? (sheetStatus === 'active'),
+          onChange: enabled => setDelivery(single, enabled, true),
+        } : null;
         return <article className="product-panel form-integration-card" key={id}>
           <div className="form-integration-card-top">
             <span className="form-feature-icon" data-color={color}><Icon size={23} aria-hidden="true" /></span>
@@ -383,17 +446,10 @@ export default function FormIntegrations({ form, session }) {
           </div>
           <h3>{name}</h3>
           <p>{description}</p>
+          {inlineDelivery === id && <ProductNotice error={action.error}>{notice}</ProductNotice>}
           <div className="product-actions">
-            {!upcoming && (isPaid || connected
-              ? <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => {
-                edit(null);
-                setSelected(id);
-                if (resume) {
-                  setTelegramSetup(pendingTelegram);
-                  checkTelegramConnection(pendingTelegram);
-                }
-              }}>{resume ? 'Resume Telegram setup' : `${connected ? 'Manage' : id === 'google-sheets' ? 'Connect' : 'Set up'} ${name}`}</ProductButton>
-              : <UpgradeFeatureButton feature={id === 'json' ? 'webhooks' : id} title={name} description={description}>{id === 'google-sheets' ? 'Connect Google Sheets' : `Unlock ${name}`}</UpgradeFeatureButton>)}
+            {!upcoming && <IntegrationCardControl id={id} name={name} description={description} paid={isPaid} connected={connected}
+              resume={resume} busy={action.busy} delivery={delivery} onOpen={() => openIntegration(id, connected, resume)} />}
             <Link className="form-feature-guide" to={guide}>Guide <ArrowUpRight size={14} aria-hidden="true" /></Link>
           </div>
         </article>;
@@ -408,7 +464,9 @@ export default function FormIntegrations({ form, session }) {
     </section>
     {requesting && <IntegrationRequest onClose={() => setRequesting(false)} />}
     {integration && !picking && <WorkspaceDialog key={selectedId} title={integration.name} description={integration.description} onClose={close} busy={action.busy}>
-      {() => selectedId === 'google-sheets' ? <GoogleSheetsSettings form={form} paid={isPaid} canConnect={canAdd} onChanged={reload} resource={sheets} /> : <>
+      {closeDialog => selectedId === 'google-sheets' ? <GoogleSheetsSettings form={form} paid={isPaid} canConnect={canAdd}
+        onChanged={() => { edit(null); reload(); }} resource={sheets}
+        delivery={{ busy: action.busy, error: action.error, notice, onChange: enabled => setDelivery(null, enabled) }} /> : <>
         <ProductNotice error={action.error}>{notice}</ProductNotice>
         {loading && <ProductLoading label="Updating destinations…" />}
         {providerDestinations.map(item => <section className="product-integration-row" key={item.id}>
@@ -418,10 +476,7 @@ export default function FormIntegrations({ form, session }) {
             {!item.enabled ? ' · Delivery paused' : item.available === false ? ' · Bot unavailable' : !item.active && ' · Paused by current plan'}</p>
           <div className="product-actions">
             {isPaid && <>
-              <label className="form-settings-switch form-integration-switch">
-                <input type="checkbox" role="switch" aria-label={`Send submissions to ${item.name}`} checked={item.enabled} disabled={action.busy} onChange={event => setDelivery(item, event.target.checked)} />
-                <span>Send new submissions</span>
-              </label>
+              <IntegrationDeliverySwitch name={item.name} enabled={item.enabled} disabled={action.busy} onChange={enabled => setDelivery(item, enabled)} />
               <ProductButton styleType="secondary" aria-label={`Edit ${item.name}`} onClick={() => edit(item.id)} disabled={action.busy}>Edit</ProductButton>
               {item.managed && data.managedTelegram && <ProductButton styleType="secondary" aria-label={`Change chat for ${item.name}`}
                 onClick={() => startTelegramConnection(item.id)} disabled={action.busy}>Change chat</ProductButton>}
@@ -431,7 +486,8 @@ export default function FormIntegrations({ form, session }) {
           <DestinationTest path={path} destination={item} disabled={action.busy} />
         </section>)}
         {((editing === 'new' && canAdd) || destination) && <IntegrationEditor key={editing} integration={integration} destination={destination}
-          customHeaders={data?.customHeaders} onSave={save} onCancel={() => edit(null)} busy={action.busy} />}
+          customHeaders={data?.customHeaders} onSave={save} busy={action.busy} focusEndpoint={!providerDestinations.length}
+          onCancel={!providerDestinations.length && !(selectedId === 'telegram' && data.managedTelegram) ? closeDialog : () => edit(null)} />}
         {telegramSetup && <section className="product-integration-row" aria-label={telegramSetup.destinationId ? 'Change Telegram chat' : 'Connect the Forms4Web bot'}>
           {changingChat && <h3>Change chat for {changingChat.name}</h3>}
           {telegramSetup.chat ? <p>Use {telegramSetup.chat.title} ({telegramSetup.chat.type === 'private' ? 'private chat' : 'group'}) for this destination?</p>

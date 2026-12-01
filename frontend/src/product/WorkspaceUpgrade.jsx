@@ -15,15 +15,19 @@ const descriptions = {
   captcha: ['More CAPTCHA providers', 'Choose from Cloudflare Turnstile, reCAPTCHA v2, and reCAPTCHA v3.'],
   'custom-html': ['Custom HTML email', 'Build branded submission emails from the fields in your form.'],
   'domain-restriction': ['Domain restrictions', 'Control which sites are allowed to submit to your form.'],
+  discord: ['Discord delivery', 'Post a notification in your Discord channel for each submission.'],
   'email-introduction': ['Email introductions', 'Write your own message or hide the introduction in submission notifications.'],
   'email-templates': ['Pro email templates', 'Choose from the full gallery or design a custom HTML notification.'],
   'google-sheets': ['Google Sheets delivery', 'Add each accepted submission to a connected Google Sheet.'],
   'indefinite-retention': ['Indefinite submission storage', 'Keep future submissions without setting an expiry on Pro and Agency. Your plan sets the inbox history window.'],
   integrations: ['Form integrations', 'Deliver each accepted submission to a connected destination.'],
   'linked-emails': ['More linked emails', 'Verify additional recipient addresses across your workspace.'],
+  notion: ['Notion delivery', 'Create a database entry in Notion for each submission.'],
+  slack: ['Slack delivery', 'Post a notification in your Slack channel for each submission.'],
   'spam-history': ['Longer spam history', 'See up to 30 days of flagged submissions with a paid plan.'],
   'submission-history': ['Longer submission history', 'Get a longer window to review and export entries from your forms.'],
   team: ['Team access', 'Invite colleagues to view submissions or help manage this workspace’s forms.'],
+  telegram: ['Telegram delivery', 'Forward submissions to a Telegram chat or group.'],
   webhooks: ['Signed webhooks', 'Send submission data to an endpoint you control.'],
   'white-label': ['Email branding removal', 'Keep your submission notifications focused on your own brand.'],
 };
@@ -43,15 +47,18 @@ function FeatureBenefits({ plan }) {
   );
 }
 
-export function UpgradeFeatureButton({ feature, title, description, children = 'Explore plans', styleType = 'secondary', className = '' }) {
+export function UpgradeFeatureButton({ feature, title, description, children = 'Explore plans', styleType = 'secondary', className = '', renderTrigger }) {
   const [open, setOpen] = useState(false);
   const [featureTitle, featureDescription] = descriptions[feature] ?? ['Plan upgrade', 'Compare plans to find the allowance and tools your workspace needs.'];
   const pro = plans.find(plan => plan.id === 'pro');
   const target = new URLSearchParams({ upgrade: 'true', ...(feature ? { feature } : {}) });
+  const showUpgrade = () => setOpen(true);
 
   return (
     <>
-      <ProductButton aria-haspopup="dialog" styleType={styleType} className={className} onClick={() => setOpen(true)}>{children}</ProductButton>
+      {renderTrigger ? renderTrigger(showUpgrade) : (
+        <ProductButton aria-haspopup="dialog" styleType={styleType} className={className} onClick={showUpgrade}>{children}</ProductButton>
+      )}
       {open && (
         <WorkspaceDialog title={title ?? featureTitle} description={description ?? featureDescription} onClose={() => setOpen(false)}>
           {close => (
@@ -92,7 +99,7 @@ export function UpgradePlansDialog({ workspace, feature, interval, onInterval, s
   const canManage = workspace.role === 'owner';
   const businessPlans = plans.filter(plan => plan.id !== 'starter');
   const actionUrl = '/pricing#compare';
-  const featureLabel = descriptions[feature]?.[0];
+  const featureDescription = descriptions[feature]?.[1];
   const agencyPending = agencyChange?.state === 'pending';
   const agencyAvailable = agencyChange?.state === 'ready';
   const sameCycle = agencyChange?.interval === interval;
@@ -100,7 +107,7 @@ export function UpgradePlansDialog({ workspace, feature, interval, onInterval, s
   return (
     <WorkspaceDialog
       title="Upgrade your plan"
-      description={featureLabel ? `Compare plans for ${featureLabel.toLowerCase()} and more.` : 'Choose the submission allowance and features your workspace needs.'}
+      description={featureDescription ?? 'Choose the submission allowance and features your workspace needs.'}
       onClose={onClose}
       wide
       busy={busy}
@@ -124,8 +131,10 @@ export function UpgradePlansDialog({ workspace, feature, interval, onInterval, s
               const advertised = planPrice(plan, interval === 'year');
               const price = canPay && plan.id !== 'free' ? prices?.[interval] : { amount: advertised.amount * 100, currency: 'usd' };
               const monthly = canPay && plan.id !== 'free' ? prices?.month : { amount: plan.monthly * 100, currency: 'usd' };
+              const yearly = canPay && plan.id !== 'free' ? prices?.year : { amount: planPrice(plan, true).amount * 100, currency: 'usd' };
               const annual = interval === 'year' && price?.amount > 0;
-              const savings = annual && monthly?.currency === price.currency ? monthly.amount * 12 - price.amount : 0;
+              const annualSavings = monthly && yearly && monthly.currency === yearly.currency && Number.isSafeInteger(monthly.amount * 12)
+                ? monthly.amount * 12 - yearly.amount : 0;
               const active = plan.id === workspace.plan;
               const canCheckout = plan.id !== 'free' && canPay && !workspace.hasSubscription;
               const expectedPrice = checkoutSubtotal([{ rate: price, quantity: 1 }, ...selectedAddons]);
@@ -143,8 +152,9 @@ export function UpgradePlansDialog({ workspace, feature, interval, onInterval, s
                     : <p>{checkoutPrices.loading ? 'Checking price…' : 'Price unavailable'}</p>}</div>
                   {annual && <p className="product-upgrade-yearly-price">
                     Equivalent to {formatBillingAmount(Math.round(price.amount / 12), price.currency)} per month
-                    {savings > 0 && ` · Save ${formatBillingAmount(savings, price.currency)} per year`}
+                    {annualSavings > 0 && ` · Save ${formatBillingAmount(annualSavings, price.currency)} per year`}
                   </p>}
+                  {interval === 'month' && annualSavings > 0 && <p className="product-upgrade-yearly-price">Save {formatBillingAmount(annualSavings, monthly.currency)} per year with yearly billing.</p>}
                   <FeatureBenefits plan={plan} />
                   {active && <span className="product-pill" data-state="good">Current plan</span>}
                   {!active && canCheckout && selectedAddons.length > 0 && price && <p className="product-upgrade-yearly-price">

@@ -11,6 +11,12 @@ export function ProductBrand() {
   );
 }
 
+export function profileInitials({ name, email }) {
+  const parts = (name?.trim() || email || '').split(/\s+/);
+  const names = parts.length > 1 ? [parts[0], parts.at(-1)] : parts;
+  return names.map(part => [...part][0] ?? '').join('').toUpperCase() || '?';
+}
+
 export function ProductNotice({ error, children }) {
   if (!error && !children) return null;
   return (
@@ -111,8 +117,8 @@ export function ProductSectionHeader({ title, children, action }) {
 }
 
 const dateFormat = { dateStyle: 'medium', timeStyle: 'short' };
-const dateFormatter = new Intl.DateTimeFormat(undefined, dateFormat);
-const ProductTimezoneContext = createContext('');
+const deviceTimeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+const ProductTimezoneContext = createContext(deviceTimeZone);
 
 function formatProductDate(value, formatter) {
   const date = new Date(value);
@@ -120,25 +126,26 @@ function formatProductDate(value, formatter) {
 }
 
 export function ProductDateProvider({ timezone, children }) {
-  return <ProductTimezoneContext.Provider value={timezone ?? ''}>{children}</ProductTimezoneContext.Provider>;
+  const timeZone = useMemo(() => {
+    if (!timezone) return deviceTimeZone;
+    try {
+      return new Intl.DateTimeFormat(undefined, { timeZone: timezone }).resolvedOptions().timeZone;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return deviceTimeZone;
+    }
+  }, [timezone]);
+  return <ProductTimezoneContext.Provider value={timeZone}>{children}</ProductTimezoneContext.Provider>;
+}
+
+export function useProductTimeZone() {
+  return useContext(ProductTimezoneContext);
 }
 
 export function useProductDate(options = dateFormat) {
-  const timezone = useContext(ProductTimezoneContext);
+  const timeZone = useProductTimeZone();
   return useMemo(() => {
-    let formatter;
-    if (timezone) {
-      try {
-        formatter = new Intl.DateTimeFormat(undefined, { ...options, timeZone: timezone });
-      } catch (error) {
-        if (!(error instanceof RangeError)) throw error;
-      }
-    }
-    formatter ??= options === dateFormat ? dateFormatter : new Intl.DateTimeFormat(undefined, options);
+    const formatter = new Intl.DateTimeFormat(undefined, { ...options, timeZone });
     return value => formatProductDate(value, formatter);
-  }, [timezone, options]);
-}
-
-export function productDate(value) {
-  return formatProductDate(value, dateFormatter);
+  }, [timeZone, options]);
 }
