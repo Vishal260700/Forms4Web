@@ -5,8 +5,7 @@
   gap: 1rem;
 }
 .form-settings-sidebar { position: sticky; top: 1rem; padding: 1rem; }
-.form-settings-sidebar h2 { display: flex; align-items: center; gap: .45rem; font-size: 1rem; }
-.form-settings-sidebar ul { display: grid; gap: .15rem; margin: .7rem 0 0; padding: 0; list-style: none; }
+.form-settings-sidebar ul { display: grid; gap: .15rem; margin: 0; padding: 0; list-style: none; }
 .form-settings-sidebar a {
   display: block;
   padding: .48rem .55rem;
@@ -21,9 +20,7 @@
 .form-settings-picker { display: none; }
 .form-settings-panels { min-width: 0; }
 .form-settings-panel { scroll-margin-block-start: 1rem; }
-.form-settings-heading, .form-delivery-overview { display: flex; align-items: flex-start; gap: .8rem; }
-.form-settings-heading p, .form-delivery-overview p { margin: .2rem 0 0; }
-.form-settings-heading > div, .form-delivery-overview > div { min-width: 0; }
+.form-settings-heading { display: flex; align-items: center; gap: .8rem; }
 .form-settings-panel .product-notice { margin-top: .9rem; }
 .form-settings-divider { border-top: 1px solid var(--product-border); padding-top: .95rem; }
 .form-settings-panel > .form-settings-divider { margin-top: 1rem; }
@@ -71,8 +68,6 @@
   .form-preview-field-row > button { grid-column: 2; grid-row: 2; }
 }
 .form-delivery-section { min-width: 0; }
-.form-delivery-overview { align-items: center; flex-wrap: wrap; }
-.form-delivery-overview .product-pill { margin-inline-start: auto; }
 .form-feature-icon {
   display: inline-grid;
   place-items: center;
@@ -89,12 +84,15 @@
 .form-feature-icon[data-color='sky'] { --form-feature-background: var(--product-blue); }
 .form-feature-icon[data-color='rose'] { --form-feature-background: light-dark(#f8dce7, #4b2c41); }
 .form-feature-icon[data-color='gold'] { --form-feature-background: var(--product-gold); }
+.form-integration-logo { background: #fff; }
+.form-integration-logo img { width: 26px; height: 26px; object-fit: contain; }
 .form-integration-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.8rem), 1fr));
   gap: .9rem;
   margin-block: 0 .95rem;
 }
+.form-existing-integrations { margin-block-end: .95rem; }
 .form-integration-card.product-panel { display: flex; flex-direction: column; gap: .4rem; margin-bottom: 0; }
 .form-integration-card-top { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .55rem; margin-bottom: .15rem; }
 .form-integration-card .product-actions { align-items: center; padding-top: .6rem; margin-top: auto; }
@@ -149,7 +147,6 @@
 }
 @media (max-width: 560px) {
   .form-settings-fields-pair { grid-template-columns: minmax(0, 1fr); }
-  .form-delivery-overview .product-pill { margin-inline-start: 0; }
 }
 .product-webhook-test { display: grid; gap: .6rem; margin-top: .65rem; }
 .product-webhook-test > .product-button { justify-self: start; }

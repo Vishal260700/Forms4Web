@@ -205,10 +205,11 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
     SELECT forms.id, forms.workspace, forms.name, forms.settings, workspaces.plan FROM forms
     JOIN workspaces ON workspaces.id = forms.workspace WHERE forms.id = ?
   `);
-  const sheetFor = db.prepare("SELECT id, created_at FROM google_sheets_connections WHERE form_id = ?");
+  const sheetFor = db.prepare("SELECT id, created_at, status FROM google_sheets_connections WHERE form_id = ?");
   const pendingFor = db.prepare("SELECT 1 FROM google_sheets_oauth_states WHERE form_id = ? AND expires_at > ?");
   const addDestination = db.prepare("INSERT INTO form_webhook_destinations (id, form_id, name, destination, created_at) VALUES (?, ?, ?, ?, ?)");
   const available = destination => !destination.managedBot || telegram.botAvailable(destination.managedBot);
+  const deliveryEnabled = destination => destination.enabled && available(destination);
 
   function deliveryUrl(destination) {
     if (destination.managedBot) return telegram.endpoint();
@@ -232,7 +233,7 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
     const sheet = await sheetFor.get(form.id);
     const destinations = [];
     if (sheet || (includePending && await pendingFor.get(form.id, Date.now()))) {
-      destinations.push({ id: sheet?.id || "pending", format: "google-sheets", name: "Google Sheets", createdAt: sheet?.created_at });
+      destinations.push({ id: sheet?.id || "pending", format: "google-sheets", name: "Google Sheets", createdAt: sheet?.created_at, status: sheet?.status });
     }
     if (settings.webhookUrl) {
       const legacy = {
@@ -253,6 +254,15 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
       });
     }
     return destinations;
+  }
+
+  async function activeCount(form, sheetsConfigured) {
+    const limit = limits[form.plan];
+    if (!limit) return 0;
+    const included = (await routes(form)).slice(0, limit);
+    return included.filter(destination => destination.format === "google-sheets"
+      ? sheetsConfigured && destination.status === "active"
+      : deliveryEnabled(destination)).length;
   }
 
   async function requireCapacity(form, includePending = true) {
@@ -341,7 +351,7 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
       signingSecret: limit && role === "owner" ? unpack(form.settings).webhookSigningSecret : undefined,
       destinations: destinations.filter(destination => destination.format !== "google-sheets").map(destination => {
         const { id, name, url, format, chatId, enabled, managedBot, chatTitle, chatType, headers, payloadFormat } = destination;
-        const common = { id, name, format, enabled, active: enabled && included.has(id) && available(destination) };
+        const common = { id, name, format, enabled, active: included.has(id) && deliveryEnabled(destination) };
         if (format === "notion") return { ...common, hostname: "api.notion.com", dataSourceId: destination.notion.dataSourceId };
         if (format === "airtable") return { ...common, hostname: "api.airtable.com", airtable: destination.airtable.selection };
         if (managedBot) return { ...common, hostname: "api.telegram.org", managed: true, available: available(destination), chatTitle, chatType };
@@ -544,8 +554,8 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
     if (!limit) return;
     for (const destination of (await routes(form)).slice(0, limit)) {
       if (destination.format === "google-sheets") {
-        await googleSheets.schedule(form.id, submissionId, enqueue);
-      } else if (destination.enabled && available(destination)) {
+        await googleSheets.schedule(form.id, destination.id, submissionId, enqueue);
+      } else if (deliveryEnabled(destination)) {
         await enqueue("webhook", {
           destinationId: destination.id, version: destination.version, label: destination.name,
           formName: form.name,
@@ -597,5 +607,5 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
   }
 
   const sendConnection = { notion: notion.send, airtable: airtable.send };
-  return { createRouter, requireCapacity, canConnectSheet, canSendSheet, schedule, delivery, testDelivery, sendConnection };
+  return { createRouter, requireCapacity, canConnectSheet, canSendSheet, activeCount, schedule, delivery, testDelivery, sendConnection };
 }

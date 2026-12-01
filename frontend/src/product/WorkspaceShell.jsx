@@ -3,7 +3,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
 import { productApi, useProductAction } from './api';
-import { ProductBrand, ProductNotice } from './components';
+import { ProductBrand } from './components';
+import { useToast } from './Toast';
 import WorkspaceChangeDialog from './WorkspaceChangeDialog';
 import WorkspaceMenu from './WorkspaceMenu';
 import WorkspaceProfileMenu from './WorkspaceProfileMenu';
@@ -138,7 +139,8 @@ export default function WorkspaceShell({ session, forms, onSession, children }) 
   const [collapsed, setCollapsed] = useState(() => readPreference('forms4web-sidebar') === 'collapsed');
   const [theme, setTheme] = useState(() => readPreference('forms4web-theme') === 'dark' ? 'dark' : 'light');
   const [workspaceChange, setWorkspaceChange] = useState(null);
-  const { busy, error, run } = useProductAction();
+  const toast = useToast();
+  const { busy, run } = useProductAction(toast.error);
 
   useEffect(() => {
     drawer.current?.close();
@@ -168,7 +170,9 @@ export default function WorkspaceShell({ session, forms, onSession, children }) 
 
   function switchWorkspace(id) {
     void run(async () => {
-      updateWorkspace(await productApi('/workspace/switch', { method: 'POST', body: { id } }));
+      const next = await productApi('/workspace/switch', { method: 'POST', body: { id } });
+      updateWorkspace(next);
+      toast.success(`Switched to ${next.workspace.name}.`);
     });
   }
 
@@ -179,6 +183,7 @@ export default function WorkspaceShell({ session, forms, onSession, children }) 
       closeDrawer();
       navigate('/app/login', { replace: true });
       onSession(null);
+      toast.success('Signed out.');
     });
   }
 
@@ -223,7 +228,6 @@ export default function WorkspaceShell({ session, forms, onSession, children }) 
               <h2 id={drawerTitle}>Workspace navigation</h2>
               <button type="button" className="product-dialog-close" aria-label="Close workspace navigation" onClick={closeDrawer} autoFocus><X size={19} aria-hidden="true" /></button>
             </div>
-            <ProductNotice error={error} />
             <WorkspaceNavigation {...navigationProps} onNavigate={closeDrawer} />
           </div>
         </dialog>
@@ -231,7 +235,6 @@ export default function WorkspaceShell({ session, forms, onSession, children }) 
           workspaceCount={session.workspaces.length} onClose={() => setWorkspaceChange(null)} onChanged={updateWorkspace} />}
         <main id="product-content" className="product-content" data-userjot-capture-mask tabIndex={-1} ref={main}>
           <div className="workspace-page">
-            <ProductNotice error={error} />
             {children}
           </div>
           <footer className="workspace-footer">

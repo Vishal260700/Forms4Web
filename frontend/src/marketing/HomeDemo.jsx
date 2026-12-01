@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Inbox, Send } from 'lucide-react';
 import ProviderLink from '../ProviderLink.jsx';
+import { useToast } from '../product/Toast';
 
 const sample = {
   name: 'Sample visitor',
@@ -8,10 +9,10 @@ const sample = {
 };
 
 export default function HomeDemo() {
+  const toast = useToast();
   const [submission, setSubmission] = useState(null);
   const [checkingInbox, setCheckingInbox] = useState(true);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
   const [inboxError, setInboxError] = useState(false);
   const inboxRequest = useRef(null);
 
@@ -43,7 +44,6 @@ export default function HomeDemo() {
     inboxRequest.current?.abort();
     setCheckingInbox(false);
     setSending(true);
-    setError('');
 
     try {
       const response = await fetch('/api/demo', {
@@ -53,13 +53,14 @@ export default function HomeDemo() {
       });
       const data = await response.json();
       if (!response.ok) {
-        setError(data.error || 'Could not send the test submission. Try again.');
+        toast.error(data.error || 'Could not send the test submission. Try again.');
         return;
       }
       setSubmission(data.submission);
       setInboxError(false);
+      toast.success('Test submission sent.');
     } catch {
-      setError('Could not reach the demo server. Try again.');
+      toast.error('Could not reach the demo server. Try again.');
     } finally {
       setSending(false);
     }
@@ -72,7 +73,6 @@ export default function HomeDemo() {
         <label>Name<input name="name" defaultValue={sample.name} maxLength={80} autoComplete="off" required /></label>
         <label>Message<textarea name="message" defaultValue={sample.message} maxLength={500} rows={3} required /></label>
         <button type="submit" className="example-send" disabled={sending}><Send size={16} aria-hidden="true" />{sending ? 'Sending…' : 'Send test submission'}</button>
-        {error && <p className="demo-error" role="alert">{error}</p>}
       </form>
       <div className="demo-inbox" aria-labelledby="demo-inbox-title">
         <h3 id="demo-inbox-title"><Inbox size={17} aria-hidden="true" /> Demo inbox</h3>

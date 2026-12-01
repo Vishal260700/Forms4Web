@@ -1,21 +1,36 @@
 import { Unplug } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductConfirm, ProductLoading, ProductNotice, useProductDate } from './components';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import IntegrationDeliverySwitch from './IntegrationDeliverySwitch';
+import IntegrationTest from './IntegrationTest';
+import { useToast } from './Toast';
 
-export default function GoogleSheetsSettings({ form, canConnect, onChanged, resource, paid, delivery }) {
+export default function GoogleSheetsSettings({ form, workspaceId, canConnect, onChanged, resource, paid, delivery }) {
+  const toast = useToast();
   const productDate = useProductDate();
   const endpoint = `/forms/${form.id}/google-sheets`;
   const { data, error, loading, reload } = resource;
-  const { busy: settingUp, error: actionError, run } = useProductAction();
+  const { busy: settingUp, run } = useProductAction(toast.error);
   const busy = settingUp || delivery.busy;
   const [query, setQuery] = useSearchParams();
   const result = query.get('google-sheets');
   const connection = data?.connection;
   const needsReconnect = connection?.status === 'needs_reconnect';
   const paused = connection?.status === 'paused';
+  const announcedResult = useRef(null);
+
+  useEffect(() => {
+    if (result === 'connected' && !connection) return;
+    if (announcedResult.current === result) return;
+    announcedResult.current = result;
+    if (result === 'connected' && !needsReconnect) toast.success('Google Sheets is connected.');
+    if (result === 'failed') toast.error('Google could not finish connecting the spreadsheet. Try again from this panel.');
+    if (result === 'expired') toast.error('Google authorization expired. Start again from this panel.');
+    if (result === 'cancelled') toast.info('Google authorization was canceled.');
+  }, [connection, needsReconnect, result, toast]);
 
   function authorize(destination = 'new') {
     void run(async () => {
@@ -42,23 +57,20 @@ export default function GoogleSheetsSettings({ form, canConnect, onChanged, reso
       }, { replace: true });
       reload();
       onChanged();
+      toast.success(connection ? 'Google Sheets disconnected.' : 'Google Sheets setup canceled.');
     });
   }
 
   return (
     <section className="form-google-sheets-settings" aria-label="Google Sheets connection settings">
       {loading && <ProductLoading label="Checking Google Sheets…" />}
-      <ProductNotice error={error || actionError || delivery.error}>{delivery.notice}</ProductNotice>
-      {result === 'failed' && <ProductNotice error={new Error('Google could not finish connecting the spreadsheet. Try again from this panel.')} />}
-      {result === 'expired' && <ProductNotice error={new Error('Google authorization expired. Start again from this panel.')} />}
-      {result === 'cancelled' && <p>Google authorization was canceled.</p>}
-      {result === 'connected' && connection && !needsReconnect && !paused && !delivery.notice && <ProductNotice>Google Sheets is connected.</ProductNotice>}
+      <ProductNotice error={error} />
       {data && <>
         {connection ? <>
           <p><a href={connection.url} target="_blank" rel="noreferrer">Open connected spreadsheet</a> · {connection.tabName}</p>
           {connection.lastDeliveredAt && <p>Last row delivered {productDate(connection.lastDeliveredAt)}.</p>}
           {needsReconnect && <p>Reconnect with the Google account that owns the spreadsheet.</p>}
-          {paused && !delivery.notice && <p>Delivery is paused. Resume to send new submissions to this tab.</p>}
+          {paused && <p>Delivery is paused. Resume to send new submissions to this tab.</p>}
           {!data.available && <p>{data.configured ? 'Sheet delivery requires a paid plan.' : 'Google Sheets is disabled on this deployment.'}</p>}
           <div className="product-actions">
             {!needsReconnect && data.available && <IntegrationDeliverySwitch name="Google Sheets" enabled={!paused} disabled={busy} onChange={delivery.onChange} />}
@@ -67,8 +79,10 @@ export default function GoogleSheetsSettings({ form, canConnect, onChanged, reso
             {data.available && data.selectionPending && <ProductButton styleType="secondary" onClick={resumeSelection} disabled={busy}>Resume spreadsheet selection</ProductButton>}
             {!paid && data.configured && <UpgradeFeatureButton feature="google-sheets">Resume sheet delivery</UpgradeFeatureButton>}
             <ProductConfirm title="Disconnect Google Sheets?" description="Disconnecting stops delivery of future submissions to this spreadsheet."
-              confirmText="Disconnect" triggerIcon={Unplug} triggerLabel="Disconnect Google Sheets" onConfirm={disconnect} error={actionError} busy={busy} />
+              confirmText="Disconnect" triggerIcon={Unplug} triggerLabel="Disconnect Google Sheets" onConfirm={disconnect} busy={busy} />
           </div>
+          <IntegrationTest path={`${endpoint}/tests`} workspaceId={workspaceId} disabled={busy}
+            destination={{ name: 'Google Sheets', format: 'google-sheets', active: data.available && connection.status === 'active' }} />
         </> : <>
           <p>Copy each new response to a tab in Google Sheets, with a column for each form field.</p>
           <div className="product-actions">

@@ -101,6 +101,16 @@ export const formCreationReceiptSchema = `
   CREATE INDEX IF NOT EXISTS form_creation_receipts_expiry ON form_creation_receipts(expires_at);
 `;
 
+export const spamFolderViewSchema = `
+  CREATE TABLE IF NOT EXISTS spam_folder_views (
+    form_id TEXT NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    viewed_through TEXT NOT NULL,
+    PRIMARY KEY (form_id, user_id)
+  );
+  CREATE INDEX IF NOT EXISTS spam_folder_views_user ON spam_folder_views(user_id);
+`;
+
 export const applicationSchema = `
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL
@@ -401,6 +411,7 @@ export function openStore(path, encryptionKey) {
   db.exec(smtpUsageSchema);
   db.exec(workspaceIdentitySchema);
   db.exec(formCreationReceiptSchema);
+  db.exec(spamFolderViewSchema);
   const schemaVersion = db.prepare("PRAGMA user_version").get().user_version;
   if (schemaVersion < 2) {
     db.exec("BEGIN IMMEDIATE");

@@ -5,6 +5,7 @@ import { productApi, useProductAction } from './api';
 import { ProductButton, ProductIconButton, ProductNotice, ProductSectionHeader, profileInitials, useProductDate } from './components';
 import ProfileTimeZone, { timeZoneLabel } from './ProfileTimeZone';
 import { ProfileDeleteAccount, ProfilePasswordDialog } from './ProfileSecurity';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import './workspace-settings.css';
 
@@ -13,7 +14,10 @@ const photoLimit = 10 * 1024 * 1024;
 function ChangeEmail({ currentEmail, onChanged, onClose }) {
   const [challenge, setChallenge] = useState(null);
   const codeInput = useRef(null);
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(error => {
+    if (![400, 401, 409, 422].includes(error.status)) toast.error(error);
+  });
   const target = challenge?.email;
 
   useEffect(() => { if (target) codeInput.current?.focus(); }, [target]);
@@ -22,6 +26,7 @@ function ChangeEmail({ currentEmail, onChanged, onClose }) {
     void action.run(async () => {
       const { devCurrentCode, devNewCode } = await productApi('/me/email/request', { method: 'POST', body: { email } });
       setChallenge({ email, devCurrentCode, devNewCode });
+      toast.success('Verification codes sent.');
     });
   }
 
@@ -54,7 +59,7 @@ function ChangeEmail({ currentEmail, onChanged, onClose }) {
               {challenge.devCurrentCode && <p className="product-dev-code">Local codes <strong>{challenge.devCurrentCode}</strong> current · <strong>{challenge.devNewCode}</strong> new</p>}
             </>
           ) : <label>New email address<input type="email" name="email" required maxLength={254} placeholder="name@example.com" data-initial-focus /></label>}
-          <ProductNotice error={action.error} />
+          {[400, 401, 409, 422].includes(action.error?.status) && <ProductNotice error={action.error} />}
           <div className="product-actions">
             {challenge && <ProductButton className="product-workspace-resend" styleType="text" disabled={action.busy} onClick={() => request(challenge.email)}>Resend codes</ProductButton>}
             <ProductButton styleType="secondary" disabled={action.busy} onClick={close}>Cancel</ProductButton>
@@ -153,9 +158,9 @@ export function ProfilePage({ session, onSession }) {
   const [choosingTimezone, setChoosingTimezone] = useState(false);
   const [changingEmail, setChangingEmail] = useState(false);
   const [managingPassword, setManagingPassword] = useState(false);
-  const [notice, setNotice] = useState('');
-  const action = useProductAction();
-  const preferencesAction = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
+  const preferencesAction = useProductAction(toast.error);
   const busy = action.busy || preferencesAction.busy;
   const productDate = useProductDate();
   const timezoneLabel = timeZoneLabel(timezone);
@@ -164,31 +169,29 @@ export function ProfilePage({ session, onSession }) {
 
   function updatePhoto(file) {
     if (busy) return;
-    setNotice('');
     void action.run(async () => {
       if (!file) {
         onSession(await productApi('/me/photo', { method: 'DELETE' }));
-        setNotice('Profile photo removed.');
+        toast.success('Profile photo removed.');
         return;
       }
       if (file.size > photoLimit) throw new Error('Choose an image no larger than 10 MB.');
       const body = new FormData();
       body.set('image', file);
       onSession(await productApi('/me/photo', { method: 'PUT', body }));
-      setNotice('Profile photo updated.');
+      toast.success('Profile photo updated.');
     });
   }
 
   function save(event) {
     event.preventDefault();
     if (busy || !changed) return;
-    setNotice('');
     void action.run(async () => {
       const next = await productApi('/me', { method: 'PATCH', body: { name, timezone } });
       onSession(next);
       setName(next.user.name);
       setTimezone(next.user.timezone ?? '');
-      setNotice('Profile updated.');
+      toast.success('Profile updated.');
     });
   }
 
@@ -216,7 +219,6 @@ export function ProfilePage({ session, onSession }) {
               <ProductButton styleType="secondary" aria-label={`Time zone, ${timezoneLabel}`} aria-haspopup="dialog" disabled={busy}
                 onClick={() => setChoosingTimezone(true)}>{timezoneLabel}<ChevronDown size={17} aria-hidden="true" /></ProductButton>
             </div>
-            <ProductNotice error={action.error}>{notice}</ProductNotice>
           </form>
           <div className="product-actions product-profile-actions">
             <ProductButton type="submit" form={profileForm} disabled={busy || !changed}>Save profile</ProductButton>
@@ -226,7 +228,7 @@ export function ProfilePage({ session, onSession }) {
         <EmailNotifications session={session} onSession={onSession} action={preferencesAction} busy={busy} />
       </div>
       {choosingTimezone && <ProfileTimeZone current={timezone} onChoose={setTimezone} onClose={() => setChoosingTimezone(false)} />}
-      {changingEmail && <ChangeEmail currentEmail={user.email} onClose={() => setChangingEmail(false)} onChanged={next => { onSession(next); setNotice('Sign-in email updated.'); }} />}
+      {changingEmail && <ChangeEmail currentEmail={user.email} onClose={() => setChangingEmail(false)} onChanged={next => { onSession(next); toast.success('Sign-in email updated.'); }} />}
       {managingPassword && <ProfilePasswordDialog user={user} onClose={() => setManagingPassword(false)} />}
     </>
   );
@@ -236,7 +238,7 @@ function EmailNotifications({ session, onSession, action, busy }) {
   const { hash } = useLocation();
   const card = useRef(null);
   const [draft, setDraft] = useState(null);
-  const [notice, setNotice] = useState('');
+  const toast = useToast();
   const saved = Boolean(session.user.monthlyEmail);
   const monthlyEmail = draft ?? saved;
 
@@ -252,11 +254,10 @@ function EmailNotifications({ session, onSession, action, busy }) {
   function save(event) {
     event.preventDefault();
     if (monthlyEmail === saved || busy) return;
-    setNotice('');
     void action.run(async () => {
       onSession(await productApi('/me', { method: 'PATCH', body: { monthlyEmail } }));
       setDraft(null);
-      setNotice('Email preferences updated.');
+      toast.success('Email preferences updated.');
     });
   }
 
@@ -271,8 +272,6 @@ function EmailNotifications({ session, onSession, action, busy }) {
             <span><strong>Monthly usage report</strong><small>Receive a summary of submissions for workspaces you own.</small></span>
             <input type="checkbox" role="switch" checked={monthlyEmail} onChange={event => {
               setDraft(event.target.checked);
-              setNotice('');
-              action.clearError();
             }} disabled={busy} />
           </label>
           <label>
@@ -283,7 +282,6 @@ function EmailNotifications({ session, onSession, action, busy }) {
         <div className="product-actions"><ProductButton type="submit" disabled={busy || monthlyEmail === saved}>{action.busy ? 'Saving…' : 'Save preferences'}</ProductButton></div>
       </form>
       {!session.capabilities?.email && <p className="product-inline-note">This deployment has no email delivery configured.</p>}
-      <ProductNotice error={action.error}>{notice}</ProductNotice>
     </section>
   );
 }

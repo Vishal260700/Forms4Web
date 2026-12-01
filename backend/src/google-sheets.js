@@ -9,6 +9,7 @@ const oauthAuthorization = "https://accounts.google.com/o/oauth2/v2/auth";
 const oauthToken = "https://oauth2.googleapis.com/token";
 const spreadsheets = "https://sheets.googleapis.com/v4/spreadsheets";
 const stateLifetime = 10 * 60_000;
+const testLifetime = 2 * 60_000;
 const initialRows = 1000;
 const initialColumns = 26;
 const maxSheetColumns = 18_278;
@@ -21,6 +22,9 @@ const hasCellValue = value => value !== "" && value != null;
 const spreadsheetIdPattern = /^[A-Za-z0-9_-]{10,200}$/;
 const authorizeSchema = z.object({ destination: z.enum(["new", "existing"]).default("new") });
 const deliverySchema = z.strictObject({ enabled: z.boolean() });
+const testFields = Object.freeze({
+  name: "Forms4Web test", email: "test@example.test", message: "Sample row from the Forms4Web connection test.",
+});
 const fileSchema = z.object({ spreadsheetId: z.string().regex(spreadsheetIdPattern) });
 const selectSchema = z.union([
   fileSchema.extend({
@@ -125,6 +129,10 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
   const redirectUri = config.origin + "/api/google-sheets/callback";
   const enabled = Boolean(config.googleSheets);
   const pickerAvailable = Boolean(config.googleSheetsPicker);
+  const reserveRow = db.prepare(`
+    UPDATE google_sheets_connections SET next_row = next_row + 1
+    WHERE form_id = ? AND id = ? AND status = 'active' RETURNING id, credentials, next_row - 1 AS row
+  `);
 
   async function readBoundedJson(response, maxBytes) {
     if (!response.body) return null;
@@ -311,6 +319,9 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
   }
 
   async function findForm(req, formId) {
+    if (req.query.workspace !== undefined && req.query.workspace !== req.actor.workspace) {
+      throw new HttpError(409, "The active workspace changed. Reload the page to continue.");
+    }
     const form = await db.prepare("SELECT id, name FROM forms WHERE id = ? AND workspace = ?").get(formId, req.actor.workspace);
     if (!form) throw new HttpError(404, "Form not found.");
     return form;
@@ -396,7 +407,7 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
     };
   }
 
-  function createRouter(auth) {
+  function createRouter(auth, dispatch) {
     const router = Router();
     const { protectMutation, requireSession, requireFormManager, readSession } = auth;
     const route = "/forms/:id/google-sheets";
@@ -404,6 +415,35 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
     router.get(route, requireSession, requireFormManager, async (req, res) => {
       const form = await findForm(req, req.params.id);
       res.json(await uiState(await linked(form.id), req.actor, form.id));
+    });
+
+    router.post(route + "/tests", protectMutation, requireSession, requireFormManager, async (req, res) => {
+      const form = await findForm(req, req.params.id);
+      if (!enabled) throw new HttpError(503, "Google Sheets is not configured for this deployment.");
+      if (req.actor.plan === "free") throw new HttpError(403, "Google Sheets requires a paid plan.");
+      await consume(db, "google-sheets-test:" + req.actor.workspace, 5, 60_000);
+      const testId = await transaction(async () => {
+        const link = await linked(form.id);
+        if (!link || !await activeConnection(link.id)) throw new HttpError(409, "Connect or resume Google Sheets before sending a test.");
+        const row = await reserveRow.get(form.id, link.id);
+        if (!row) throw new HttpError(409, "The Google Sheets connection changed. Reopen the integration and try again.");
+        return await dispatch.enqueue("google-sheets", {
+          connectionId: row.id, row: row.row,
+          test: { formId: form.id, destinationId: row.id, sampleId: "forms4web-test-" + id(), createdAt: nowIso() },
+        }, { expiresIn: testLifetime });
+      });
+      dispatch.kick();
+      res.status(202).json({ id: testId, status: "queued" });
+    });
+
+    router.get(route + "/tests/:testId", requireSession, requireFormManager, async (req, res) => {
+      const form = await findForm(req, req.params.id);
+      const { testId } = req.params;
+      const row = await db.prepare(`SELECT payload, status, expires_at FROM dispatch_jobs
+        WHERE id = ? AND kind = 'google-sheets' AND submission_id IS NULL`).get(testId);
+      if (!row || unpack(row.payload).test?.formId !== form.id) throw new HttpError(404, "Google Sheets test not found.");
+      const status = row.status === "queued" && row.expires_at <= Date.now() ? "failed" : row.status;
+      res.json({ id: testId, status });
     });
 
     router.patch(route, protectMutation, requireSession, requireFormManager, async (req, res) => {
@@ -655,12 +695,9 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
     return router;
   }
 
-  async function schedule(formId, submissionId, enqueue) {
+  async function schedule(formId, connectionId, submissionId, enqueue) {
     if (!enabled) return;
-    const row = await db.prepare(`
-      UPDATE google_sheets_connections SET next_row = next_row + 1
-      WHERE form_id = ? AND status = 'active' RETURNING id, credentials, next_row - 1 AS row
-    `).get(formId);
+    const row = await reserveRow.get(formId, connectionId);
     if (!row) return;
     const secret = unpack(row.credentials);
     const job = { connectionId: row.id, row: row.row };
@@ -740,10 +777,12 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
     let connection = await activeConnection(job.connectionId);
     if (!connection) return "skipped";
     if (job.exceedsColumns) return "failed";
-    const submission = await db.prepare("SELECT id, fields, created_at FROM submissions WHERE id = ? AND form_id = ?")
-      .get(submissionId, connection.form_id);
+    const sample = submissionId === null && job.test?.formId === connection.form_id;
+    const submission = sample
+      ? { id: job.test.sampleId, created_at: job.test.createdAt }
+      : await db.prepare("SELECT id, fields, created_at FROM submissions WHERE id = ? AND form_id = ?").get(submissionId, connection.form_id);
     if (!submission) return "skipped";
-    const fields = unpack(submission.fields);
+    const fields = sample ? testFields : unpack(submission.fields);
 
     async function write(secret) {
       if (!secret || !await isActive()) return "skipped";
@@ -764,9 +803,10 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
         });
         rows = [[0, expected], [job.row, record]];
       } else {
-        rows = [[job.row, legacyRowValues(submission, fields)]];
+        record = legacyRowValues(submission, fields);
+        rows = [[job.row, record]];
       }
-      if (adopted && mapped) {
+      if ((adopted || sample) && mapped) {
         const [existingHeader = []] = await readCells(secret.accessToken, latest.spreadsheet_id, {
           sheetId: latest.sheet_id, startRowIndex: 0, endRowIndex: 1,
         });
@@ -785,12 +825,13 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
       }
       const ready = await ensureGrid(secret.accessToken, latest, job.row, expected?.length ?? null, isActive);
       if (!ready || !await isActive() || !await activeConnection(connection.id)) return "skipped";
-      if (adopted && mapped) {
+      if ((adopted && mapped) || sample) {
         const [current] = await readCells(secret.accessToken, latest.spreadsheet_id, {
           sheetId: latest.sheet_id, startRowIndex: job.row, endRowIndex: job.row + 1,
         });
         if (current?.some(hasCellValue)) {
-          const matches = current[expected.indexOf(baseHeaders[0])] === submission.id &&
+          const idColumn = mapped ? expected.indexOf(baseHeaders[0]) : 0;
+          const matches = current[idColumn] === submission.id &&
             record.every((value, index) => (current[index] ?? "") === value) && !current.slice(record.length).some(hasCellValue);
           if (!matches) return "failed";
           // The previous provider call completed. Keep the supplied sheet row intact on retry.
@@ -799,7 +840,7 @@ export function createGoogleSheets(config, store, fetchGoogle = fetch, formInteg
         if (!await isActive() || !await activeConnection(connection.id)) return "skipped";
       }
       if (rows.length) await writeRows(secret.accessToken, latest.spreadsheet_id, latest.sheet_id, rows);
-      await db.prepare("UPDATE google_sheets_connections SET last_delivered_at = ? WHERE id = ?").run(nowIso(), connection.id);
+      if (!sample) await db.prepare("UPDATE google_sheets_connections SET last_delivered_at = ? WHERE id = ?").run(nowIso(), connection.id);
       return "delivered";
     }
 

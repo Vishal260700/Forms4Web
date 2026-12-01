@@ -69,6 +69,8 @@ test("PostgreSQL replicas share admission, analytics, delivery, and retention", 
   await seed.db.close();
   await admin.query(`DROP TABLE "${schema}".demo_submissions`);
   await admin.query(`DELETE FROM "${schema}".forms4web_migrations WHERE version = 10`);
+  await admin.query(`DROP TABLE "${schema}".spam_folder_views`);
+  await admin.query(`DELETE FROM "${schema}".forms4web_migrations WHERE version = 15`);
   let cookie;
 
   async function launchApi() {
@@ -105,6 +107,7 @@ test("PostgreSQL replicas share admission, analytics, delivery, and retention", 
   const { db } = first.store;
   assert.equal((await db.prepare("SELECT current_schema() AS name").get()).name, schema);
   assert.ok(await db.prepare("SELECT version FROM forms4web_migrations WHERE version = 10").get());
+  assert.ok(await db.prepare("SELECT version FROM forms4web_migrations WHERE version = 15").get());
   const demo = await first.call("/demo", { json: { name: "Visitor", message: "Shared database fixture" } });
   assert.equal(demo.status, 201);
   const demoCookie = demo.headers.get("set-cookie").split(";")[0];
@@ -424,6 +427,26 @@ test("PostgreSQL replicas share admission, analytics, delivery, and retention", 
     assert.equal(busy.headers.get("retry-after"), "1");
     assert.equal((await replica.call(machinePath, { headers })).status, 200);
   }
+
+  const protectedInbox = `/forms/${protectedId}/submissions`;
+  const selected = [submitted.data.submissionId];
+  const outcomes = await Promise.all([first, second].map(replica => replica.call(protectedInbox + "/bulk", {
+    json: { action: "spam", folder: "inbox", ids: selected },
+  })));
+  assert.deepEqual(outcomes.map(result => result.status).sort(), [200, 404]);
+  const spamStatus = protectedInbox + "/spam-status";
+  const { data: newSpam } = await first.call(spamStatus);
+  assert.equal(newSpam.total, 1);
+  assert.ok(newSpam.firstNewAt);
+  const { data: spamFolder } = await second.call(protectedInbox + "?folder=spam");
+  assert.deepEqual((await second.call(spamStatus, { json: { through: spamFolder.observedThrough } })).data,
+    { viewedThrough: spamFolder.observedThrough });
+  assert.deepEqual((await first.call(spamStatus)).data, { total: 1, firstNewAt: null });
+  const exported = await second.call(protectedInbox + ".csv", { json: { folder: "spam", ids: selected, columns: ["field:message"] } });
+  assert.equal(exported.data, '"message"\r\n"From the authorized replica client"\r\n');
+  assert.deepEqual((await first.call(protectedInbox + "/bulk", { json: { action: "restore", folder: "spam", ids: selected } })).data,
+    { changed: 1, outsideHistory: 0 });
+  assert.deepEqual((await second.call(spamStatus)).data, { total: 0, firstNewAt: null });
 
   const newEmail = "postgres-new-address@example.test";
   const emailChange = await first.call("/me/email/request", { json: { email: newEmail } });

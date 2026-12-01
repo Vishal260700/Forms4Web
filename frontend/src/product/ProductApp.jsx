@@ -13,6 +13,7 @@ import WorkspaceDashboard from './WorkspaceDashboard';
 import WorkspaceFiles, { WorkspaceFileLink } from './WorkspaceFiles';
 import WorkspaceInvitation, { WorkspaceInvitations } from './WorkspaceInvitation';
 import WorkspaceOnboarding from './WorkspaceOnboarding';
+import { useToast } from './Toast';
 import WorkspaceShell from './WorkspaceShell';
 import BillingPage from './WorkspaceBilling';
 import TeamPage from './WorkspaceTeam';
@@ -64,12 +65,15 @@ function AuthIllustration() {
 }
 
 function AuthPage({ onAuth }) {
+  const toast = useToast();
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [usingPassword, setUsingPassword] = useState(false);
   const [challenge, setChallenge] = useState(null);
-  const { busy, error, run, clearError } = useProductAction();
+  const { busy, error, run, clearError } = useProductAction(failure => {
+    if (![400, 401].includes(failure.status)) toast.error(failure);
+  });
   const { pathname, search } = useLocation();
   const [params] = useSearchParams();
   const { data: authOptions, loading: loadingOptions, error: optionsError, reload: reloadOptions } = useProductResource('/auth/options');
@@ -82,6 +86,7 @@ function AuthPage({ onAuth }) {
     return run(async () => {
       const result = await productApi('/auth/request', { method: 'POST', body: { email } });
       setChallenge(result);
+      if (challenge) toast.success('A new sign-in code is ready.');
     });
   }
 
@@ -89,6 +94,7 @@ function AuthPage({ onAuth }) {
     return run(async () => {
       const result = await productApi('/auth/verify', { method: 'POST', body: { email, code } });
       onAuth(result);
+      toast.success('Signed in.');
     });
   }
 
@@ -97,6 +103,7 @@ function AuthPage({ onAuth }) {
       const result = await productApi('/auth/password', { method: 'POST', body: { email, password } });
       setPassword('');
       onAuth(result);
+      toast.success('Signed in.');
     });
   }
 
@@ -130,7 +137,7 @@ function AuthPage({ onAuth }) {
           {authOptions && <p>{challenge ? <>Enter the six-digit code for <strong>{email}</strong>.</> : invited ? 'Sign in with the account that received the invitation.' : googleOnly ? 'Sign in with your Google account to open your workspace.' : usingPassword ? 'Use the password set in My account.' : creating ? 'Verify your email to create a form and get your access key.' : 'Use a one-time email code to open your workspace.'}</p>}
           {params.get('account') === 'deletion-scheduled' && <ProductNotice>Account deletion has been scheduled for 30 days from now.</ProductNotice>}
           {pathname === '/app/forms' && params.get('google-sheets') === 'restart' && <p className="product-inline-note">Sign in to return to your forms and restart Google Sheets setup.</p>}
-          <ProductNotice error={optionsError || error || (!challenge && googleSignInMessages.get(params.get('google')))} />
+          <ProductNotice error={optionsError || ([400, 401].includes(error?.status) && error) || (!challenge && googleSignInMessages.get(params.get('google')))} />
           {loadingOptions && <ProductLoading label="Loading sign-in options…" />}
           {optionsError && <ProductButton styleType="secondary" onClick={reloadOptions}>Try again</ProductButton>}
           {authOptions?.google && !challenge && <ProductButton className="product-auth-google" disabled={busy} onClick={signInWithGoogle}>{busy ? 'Connecting…' : 'Sign in with Google'}</ProductButton>}

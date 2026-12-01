@@ -3,19 +3,26 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductLoading, ProductNotice, useProductDate } from './components';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UserJotButton } from './WorkspaceUserJot';
 import './profile-security.css';
 
+function isPasswordInputError(error) {
+  return [400, 401, 422].includes(error?.status) || error?.message === 'The passwords do not match.';
+}
+
 function VerificationCode({ email, purpose, value, setValue, busy }) {
   const [challenge, setChallenge] = useState(null);
-  const codeAction = useProductAction();
+  const toast = useToast();
+  const codeAction = useProductAction(toast.error);
 
   function sendCode() {
     void codeAction.run(async () => {
       const next = await productApi('/account/security/code', { method: 'POST', body: { purpose } });
       setValue('');
       setChallenge(next);
+      toast.success('Verification code sent.');
     });
   }
 
@@ -27,7 +34,6 @@ function VerificationCode({ email, purpose, value, setValue, busy }) {
           {codeAction.busy ? 'Sending…' : challenge ? 'Send a new code' : 'Send code'}
         </ProductButton>
       </div>
-      <ProductNotice error={codeAction.error} />
       {challenge && (
         <>
           <label>Verification code
@@ -47,12 +53,11 @@ function PasswordSettings({ email, state, onSaved, action }) {
   const [newPassword, setNewPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [code, setCode] = useState('');
-  const [notice, setNotice] = useState('');
+  const toast = useToast();
   const emailRequired = useEmailCode || !state.hasPassword;
 
   function save(event) {
     event.preventDefault();
-    setNotice('');
     void action.run(async () => {
       if (newPassword !== confirmation) throw new Error('The passwords do not match.');
       const body = { newPassword, ...(emailRequired ? { code } : { currentPassword }) };
@@ -63,7 +68,7 @@ function PasswordSettings({ email, state, onSaved, action }) {
       setNewPassword('');
       setConfirmation('');
       setCode('');
-      setNotice('Password saved. Other sessions have been signed out.');
+      toast.success('Password saved. Other sessions have been signed out.');
     });
   }
 
@@ -80,7 +85,7 @@ function PasswordSettings({ email, state, onSaved, action }) {
         <span className="product-field-hint">Use 8 or more characters with uppercase and lowercase letters and a number.</span>
       </label>
       <label>Confirm new password<input type="password" name="confirmPassword" autoComplete="new-password" required minLength={8} maxLength={128} value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>
-      <ProductNotice error={action.error}>{notice}</ProductNotice>
+      {isPasswordInputError(action.error) && <ProductNotice error={action.error} />}
       <div className="product-actions">
         <ProductButton type="submit" disabled={action.busy || (emailRequired && code.length !== 6)}>
           {action.busy ? 'Saving…' : state.hasPassword ? 'Change password' : 'Add password'}
@@ -90,7 +95,6 @@ function PasswordSettings({ email, state, onSaved, action }) {
             setUseEmailCode(value => !value);
             setCode('');
             setCurrentPassword('');
-            setNotice('');
             action.clearError();
           }}>{useEmailCode ? 'Use my current password' : 'Use an email code'}</ProductButton>
         )}
@@ -101,11 +105,14 @@ function PasswordSettings({ email, state, onSaved, action }) {
 
 function DeleteAccountDialog({ user, onClose, onSession }) {
   const navigate = useNavigate();
+  const toast = useToast();
   const [challenge, setChallenge] = useState(null);
   const [code, setCode] = useState('');
   const codeInput = useRef(null);
-  const request = useProductAction();
-  const confirmation = useProductAction();
+  const request = useProductAction(toast.error);
+  const confirmation = useProductAction(error => {
+    if (![400, 401, 422].includes(error.status)) toast.error(error);
+  });
   const { data, loading, error, reload } = useProductResource('/account/security', user.id);
   const deletion = data?.deletion;
   const { email } = user;
@@ -122,6 +129,7 @@ function DeleteAccountDialog({ user, onClose, onSession }) {
       const result = await productApi('/account/security/code', { method: 'POST', body: { purpose: 'delete' } });
       setCode('');
       setChallenge(result);
+      toast.success('Verification code sent.');
     });
   }
 
@@ -170,7 +178,7 @@ function DeleteAccountDialog({ user, onClose, onSession }) {
             <p>Confirmation signs you out immediately. Permanent deletion begins after {deletion.waitDays} days.</p>
             {deletion.workspacesToDelete > 0 && <p>Any workspace you solely own will be deleted along with its forms, submissions, and files.</p>}
           </div>
-          <ProductNotice error={confirmation.error || request.error} />
+          {[400, 401, 422].includes(confirmation.error?.status) && <ProductNotice error={confirmation.error} />}
           <div className="product-actions account-deletion-actions">
             <ProductButton styleType="secondary" disabled={busy} onClick={close}>Cancel</ProductButton>
             {challenge ? (
@@ -199,7 +207,10 @@ export function ProfileDeleteAccount({ user, disabled, onSession }) {
 export function ProfilePasswordDialog({ user, onClose }) {
   const { data, loading, error, reload } = useProductResource('/account/security', user.id);
   const [savedPassword, setSavedPassword] = useState(null);
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(error => {
+    if (!isPasswordInputError(error)) toast.error(error);
+  });
   const state = data && { ...data, ...savedPassword };
 
   return (

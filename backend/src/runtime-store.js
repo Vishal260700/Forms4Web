@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { HttpError } from "./primitives.js";
-import { applicationSchema, archivedFormActivitySchema, demoSubmissionsSchema, detachedGoogleSheetsTabsSchema, formCreationReceiptSchema, openStore, pipelineSchema, smtpUsageSchema, storedPayloads, submissionApiThrottleSchema, telegramConnectionSchema, workspaceActivityMinuteSchema, workspaceIdentitySchema } from "./store.js";
+import { applicationSchema, archivedFormActivitySchema, demoSubmissionsSchema, detachedGoogleSheetsTabsSchema, formCreationReceiptSchema, openStore, pipelineSchema, smtpUsageSchema, spamFolderViewSchema, storedPayloads, submissionApiThrottleSchema, telegramConnectionSchema, workspaceActivityMinuteSchema, workspaceIdentitySchema } from "./store.js";
 
 const migrationLock = 1_196_991_652;
 const retryable = new Set(["40001", "40P01"]);
@@ -176,6 +176,10 @@ export async function openPostgresStore(config) {
       if (!(await client.query("SELECT 1 FROM forms4web_migrations WHERE version = 14")).rowCount) {
         await client.query(formCreationReceiptSchema.replace(/\bINTEGER\b/g, "BIGINT"));
         await client.query("INSERT INTO forms4web_migrations (version) VALUES (14)");
+      }
+      if (!(await client.query("SELECT 1 FROM forms4web_migrations WHERE version = 15")).rowCount) {
+        await client.query(spamFolderViewSchema);
+        await client.query("INSERT INTO forms4web_migrations (version) VALUES (15)");
       }
       await client.query("COMMIT");
     } catch (error) {

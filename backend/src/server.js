@@ -274,7 +274,7 @@ export function createApp(config = loadConfig(), options = {}) {
   app.use(forms.machineRouter);
   app.use("/api", express.json({ limit: "128kb" }), express.urlencoded({ extended: false, limit: "128kb", parameterLimit: 150 }));
   app.use("/api", forms.publicRouter, auth.router, forms.privateRouter,
-    readKeys.router, billing.router, operations.router, feedbackBoard, notificationAddresses, googleSheets.createRouter(auth),
+    readKeys.router, billing.router, operations.router, feedbackBoard, notificationAddresses, googleSheets.createRouter(auth, dispatch),
     formIntegrations.createRouter(auth, dispatch), createFileManager(config, store, auth), createSubmissionRetentionRouter(store, auth));
   app.use(["/api", "/v1"], (_req, _res, next) => next(new HttpError(404, "API route not found.")));
 

@@ -1,0 +1,45 @@
+.form-setup-key.product-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .55rem 1.25rem;
+  padding-block: .8rem;
+}
+.form-setup-key h2 { font-size: 1.02rem; }
+.form-setup-key .product-access-key code { user-select: all; }
+.form-setup-test {
+  margin-block-start: .65rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--product-border);
+}
+.form-setup-test-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; }
+.form-setup-test-row > div { flex: 1 1 22rem; }
+.form-setup-test-row p { font-size: .91rem; }
+.form-setup-test-row p + p { margin-block-start: .35rem; }
+.form-setup-note { margin-block-start: .6rem; font-size: .91rem; }
+.form-setup-install .product-code { max-height: 24rem; }
+.form-setup-disclosure { margin-block-start: .5rem; }
+.form-setup-disclosure > summary {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: .4rem;
+  border-radius: .35rem;
+  color: var(--product-link);
+  font-size: .89rem;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.form-setup-disclosure > summary::-webkit-details-marker { display: none; }
+.form-setup-disclosure[open] > summary svg { rotate: 180deg; }
+.form-setup-disclosure .product-fields { max-width: 37rem; margin-block-start: .25rem; }
+.form-setup-options { display: grid; justify-items: start; gap: .45rem; padding-block: .25rem .65rem; }
+.form-setup-options .product-attachment-option { margin-block-start: 0; }
+.form-setup-help { display: flex; flex-wrap: wrap; align-items: baseline; gap: .8rem clamp(1.1rem, 4vw, 3rem); padding-inline: .4rem; }
+.form-setup-help h2 { font-size: 1rem; }
+.form-setup-next { display: flex; flex-wrap: wrap; gap: 0 .9rem; }
+.form-setup-next a { display: inline-flex; min-height: 44px; align-items: center; gap: .38rem; color: var(--product-link); font-size: .9rem; font-weight: 700; text-decoration: none; }
+.form-setup-next a:hover { text-decoration: underline; text-underline-offset: .2em; }
+.form-setup-next svg { flex: none; }

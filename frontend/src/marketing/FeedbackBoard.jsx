@@ -1,6 +1,7 @@
 import { MessageSquarePlus, ThumbsUp } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import ProviderLink from '../ProviderLink.jsx';
+import { useToast } from '../product/Toast';
 import { PageIntro } from './Catalog.jsx';
 import { usePageTitle } from './PublicLayout.jsx';
 import './feedback-board.css';
@@ -20,6 +21,7 @@ async function boardRequest(path, options) {
 }
 
 export default function FeedbackBoard() {
+  const toast = useToast();
   usePageTitle('Feedback board', summary);
   const [status, setStatus] = useState('all');
   const [offset, setOffset] = useState(0);
@@ -64,7 +66,6 @@ export default function FeedbackBoard() {
 
   async function castVote(idea) {
     if (!canVote || pendingVotes.includes(idea.id)) return;
-    setError('');
     setPendingVotes((pending) => [...pending, idea.id]);
     try {
       const vote = await boardRequest(`/${idea.id}/vote`, {
@@ -73,9 +74,10 @@ export default function FeedbackBoard() {
         body: JSON.stringify({ voted: !idea.voted }),
       });
       setIdeas((current) => current.map((entry) => entry.id === idea.id ? { ...entry, ...vote } : entry));
+      toast.success(vote.voted ? 'Vote added.' : 'Vote removed.');
     } catch (failure) {
       if (failure.status === 401) setCanVote(false);
-      setError(failure.message);
+      toast.error(failure);
     } finally {
       setPendingVotes((pending) => pending.filter((ideaId) => ideaId !== idea.id));
     }

@@ -3,6 +3,7 @@ import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { lazy, Suspense, useEffect } from 'react';
 import Home from './marketing/Home.jsx';
 import PublicLayout from './marketing/PublicLayout.jsx';
+import { ToastProvider } from './product/Toast.jsx';
 import { workspaceDestination } from './public-origin.js';
 import './styles.css';
 
@@ -23,14 +24,16 @@ function WorkspaceRoute() {
 
 createRoot(document.getElementById('root')).render(
   <BrowserRouter>
-    <Suspense fallback={<Loading />}>
-      <Routes>
-        <Route path="/app/*" element={<WorkspaceRoute />} />
-        <Route element={<PublicLayout />}>
-          <Route index element={<Home />} />
-          <Route path="*" element={<PublicPages />} />
-        </Route>
-      </Routes>
-    </Suspense>
+    <ToastProvider>
+      <Suspense fallback={<Loading />}>
+        <Routes>
+          <Route path="/app/*" element={<WorkspaceRoute />} />
+          <Route element={<PublicLayout />}>
+            <Route index element={<Home />} />
+            <Route path="*" element={<PublicPages />} />
+          </Route>
+        </Routes>
+      </Suspense>
+    </ToastProvider>
   </BrowserRouter>,
 );

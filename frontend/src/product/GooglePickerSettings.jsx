@@ -2,6 +2,7 @@ import { useState } from 'react';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductLoading, ProductNotice } from './components';
+import { useToast } from './Toast';
 
 let pickerLoad;
 
@@ -65,9 +66,10 @@ async function chooseSpreadsheet(credentials) {
 }
 
 export default function GooglePickerSettings({ form, resource, onDone }) {
+  const toast = useToast();
   const [spreadsheet, setSpreadsheet] = useState(null);
   const [target, setTarget] = useState('new');
-  const action = useProductAction();
+  const action = useProductAction(toast.error);
   const path = `/forms/${encodeURIComponent(form.id)}/google-sheets`;
   const { data, error, loading, reload } = resource;
 
@@ -102,6 +104,7 @@ export default function GooglePickerSettings({ form, resource, onDone }) {
     void action.run(async () => {
       await productApi(`${path}/selection`, { method: 'DELETE' });
       onDone(null);
+      toast.info('Spreadsheet selection canceled.');
     });
   }
 
@@ -110,7 +113,7 @@ export default function GooglePickerSettings({ form, resource, onDone }) {
   return <section className="product-panel" aria-labelledby="google-picker-title">
     <h2 id="google-picker-title">Choose a Google spreadsheet</h2>
     <p>Choose a new or existing tab for future submissions. New responses go below the existing rows.</p>
-    <ProductNotice error={error || action.error} />
+    <ProductNotice error={error} />
     {loading && <ProductLoading label="Checking your Google authorization…" />}
     {error && <div className="product-actions"><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></div>}
     {data && (!data.available || !data.selectionPending) && <p className="product-inline-note">Start a new connection from Google Sheets to choose a spreadsheet.</p>}

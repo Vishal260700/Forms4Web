@@ -85,7 +85,7 @@ export function useProductResource(path, scope, refreshInterval = 0, request) {
   return { ...current, loading: Boolean(path) && !current.data && !current.error, reload };
 }
 
-export function useProductAction() {
+export function useProductAction(onError) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -97,6 +97,7 @@ export function useProductAction() {
       return true;
     } catch (failure) {
       setError(failure);
+      onError?.(failure);
       return false;
     } finally {
       setBusy(false);

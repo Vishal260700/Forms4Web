@@ -76,6 +76,93 @@ test("Google Sheets is opt-in and requires encrypted storage", async t => {
   const result = await call(endpoint, { cookie });
   assert.deepEqual(result.data, { configured: false, available: false, connection: null });
   assert.equal((await call(endpoint + "/authorize", { cookie, method: "POST" })).status, 503);
+  assert.equal((await call(endpoint + "/tests", { cookie, method: "POST" })).status, 503);
+});
+
+test("Google Sheets tests write a labeled sample to the selected tab without changing live delivery", async t => {
+  const sheetId = 37;
+  const path = `/v4/spreadsheets/${spreadsheetId}`;
+  const headers = ["Ticket", "Submission ID", "Received (UTC)", "name", "message"];
+  const occupied = ["Existing ticket", "original-id", "original-time", "Customer", "Keep this row"];
+  const cells = new Map([[0, headers], [1, occupied], [3, ["Filled after connection"]]]);
+  const written = [];
+  function google(url, request) {
+    const target = new URL(url);
+    assert.equal(target.hostname, "sheets.googleapis.com");
+    assert.equal(request.headers.Authorization, "Bearer mock-access-token");
+    if (target.pathname === path) {
+      return Response.json({ sheets: [{ properties: { sheetId, gridProperties: { rowCount: 1000, columnCount: 26 } } }] });
+    }
+    const body = JSON.parse(request.body);
+    if (target.pathname === path + "/values:batchGetByDataFilter") {
+      const { sheetId: targetTab, startRowIndex } = body.dataFilters[0].gridRange;
+      assert.equal(targetTab, sheetId);
+      return Response.json({ valueRanges: [{ valueRange: { values: cells.has(startRowIndex) ? [cells.get(startRowIndex)] : [] } }] });
+    }
+    assert.equal(target.pathname, path + "/values:batchUpdateByDataFilter");
+    assert.equal(body.valueInputOption, "RAW");
+    for (const { dataFilter: { gridRange }, values } of body.data) {
+      assert.equal(gridRange.sheetId, sheetId);
+      assert.equal(cells.has(gridRange.startRowIndex), false);
+      cells.set(gridRange.startRowIndex, values[0]);
+      written.push(gridRange.startRowIndex);
+    }
+    return Response.json({ totalUpdatedRows: body.data.length });
+  }
+
+  const { call, db, pack, auth } = await start(t, google, enabledSettings());
+  const { cookie, workspace } = await auth("sheets-test-owner@example.test");
+  const outsider = await auth("sheets-test-other@example.test");
+  const form = (await call("/forms", { cookie, json: { name: "Spreadsheet test" } })).data.form;
+  const otherForm = (await call("/forms", { cookie, json: { name: "Other destination" } })).data.form;
+  const endpoint = `/forms/${form.id}/google-sheets`;
+  const tests = endpoint + "/tests";
+  const startTest = (query = "", session = cookie) => call(tests + query, { cookie: session, method: "POST" });
+  assert.equal((await startTest()).status, 403);
+  db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?").run(workspace);
+  assert.equal((await startTest()).status, 409);
+  const layout = { sourceHeaders: ["Ticket"], columns: [["name", 0], ["message", 0]], adopted: true };
+  const credentials = pack({ ...layout, accessToken: "mock-access-token", refreshToken: "mock-refresh-token", expiresAt: Date.now() + 3_600_000 });
+  db.prepare(`INSERT INTO google_sheets_connections
+    (id, form_id, spreadsheet_id, sheet_id, sheet_title, credentials, next_row, grid_rows, created_at)
+    VALUES (?, ?, ?, ?, 'Tickets', ?, 2, 1000, ?)`)
+    .run("fixture-connection", form.id, spreadsheetId, sheetId, credentials, new Date().toISOString());
+  assert.equal((await startTest(`?workspace=${outsider.workspace}`)).status, 409);
+  assert.equal((await startTest("", outsider.cookie)).status, 404);
+  assert.equal((await call(tests, { cookie, method: "POST", requestOrigin: "https://outside.example.test" })).status, 403);
+
+  async function checkTest(status) {
+    const result = await startTest(`?workspace=${workspace}`);
+    assert.equal(result.status, 202);
+    const { id } = result.data;
+    assert.equal(result.data.status, "queued");
+    await waitFor(() => db.prepare("SELECT finished_at FROM dispatch_jobs WHERE id = ? AND status = ?").get(id, status));
+    const reported = await call(`${tests}/${id}?workspace=${workspace}`, { cookie });
+    assert.deepEqual(reported.data, { id, status });
+    assert.equal((await call(`${tests}/${id}`, { cookie: outsider.cookie })).status, 404);
+    assert.equal((await call(`/forms/${otherForm.id}/google-sheets/tests/${id}`, { cookie })).status, 404);
+  }
+
+  await checkTest("delivered");
+  assert.deepEqual(written, [2]);
+  const sample = cells.get(2);
+  assert.equal(sample[0], "");
+  assert.match(sample[1], /^forms4web-test-[0-9a-f-]+$/);
+  assert.match(sample[2], /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(sample[3], "Forms4Web test");
+  assert.match(sample[4], /Sample row/);
+  assert.equal((await call(endpoint, { cookie })).data.connection.lastDeliveredAt, null);
+  assert.equal((await call(`/forms/${form.id}/submissions`, { cookie })).data.total, 0);
+  assert.equal((await call("/me", { cookie })).data.workspace.submissionsUsed, 0);
+  assert.equal(db.prepare("SELECT credentials FROM google_sheets_connections WHERE form_id = ?").get(form.id).credentials, credentials);
+
+  await checkTest("failed");
+  assert.deepEqual(written, [2]);
+  assert.deepEqual(cells.get(0), headers);
+  assert.deepEqual(cells.get(1), occupied);
+  assert.deepEqual(cells.get(3), ["Filled after connection"]);
+  assert.equal((await call(endpoint, { cookie, method: "PATCH", json: { enabled: false } })).status, 200);
+  assert.equal((await startTest()).status, 409);
 });
 
 test("Google Sheets browser returns recover from expired or unmatched authorization without exposing the form", async t => {
@@ -534,6 +621,8 @@ test("pausing Google Sheets preserves the destination and skips old jobs after r
     return result.data.submissionId;
   }
   const setDelivery = (enabled, options) => call(endpoint, { cookie: owner.cookie, method: "PATCH", json: { enabled }, ...options });
+  const activeIntegrations = async () => (await call(`/forms/${form.id}`, { cookie: owner.cookie })).data.form.activeIntegrationCount;
+  assert.equal(await activeIntegrations(), 1);
   const retried = await submit("Queued before the pause");
   await waitFor(() => {
     const row = job(retried);
@@ -556,6 +645,7 @@ test("pausing Google Sheets preserves the destination and skips old jobs after r
   assert.equal(connection().id, pausedId);
   assert.equal((await call("/forms/" + form.id + "/integrations", { cookie: owner.cookie })).data.used, 1);
   assert.equal((await call(endpoint, { cookie: owner.cookie })).data.connection.status, "paused");
+  assert.equal(await activeIntegrations(), 0);
   const paused = await submit("Accepted in the inbox during pause");
   assert.equal(job(paused), undefined);
 
@@ -563,6 +653,7 @@ test("pausing Google Sheets preserves the destination and skips old jobs after r
   assert.equal((await setDelivery(true)).status, 403);
   db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?").run(owner.workspace);
   assert.equal((await setDelivery(true)).data.connection.status, "active");
+  assert.equal(await activeIntegrations(), 1);
   assert.equal(connection().id, pausedId);
   db.prepare("UPDATE dispatch_jobs SET available_at = 0 WHERE id = ?").run(job(retried).id);
   const resumed = await submit("Delivered after resume");
@@ -573,6 +664,7 @@ test("pausing Google Sheets preserves the destination and skips old jobs after r
   assert.equal(writes[0].dataFilter.gridRange.startRowIndex, 2);
 
   db.prepare("UPDATE google_sheets_connections SET status = 'needs_reconnect' WHERE form_id = ?").run(form.id);
+  assert.equal(await activeIntegrations(), 0);
   assert.equal((await setDelivery(true)).status, 409);
   assert.equal((await setDelivery(false)).status, 409);
 });

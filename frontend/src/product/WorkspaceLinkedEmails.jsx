@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { planName } from '../content/plans';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductIconButton, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './workspace-settings.css';
@@ -32,7 +33,10 @@ function LinkAddressDialog({ workspaceId, pending, onChange, onClose }) {
   const [challenge, setChallenge] = useState(pending ?? null);
   const [operation, setOperation] = useState(null);
   const formatDate = useProductDate();
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(error => {
+    if (![400, 401, 409, 422].includes(error.status)) toast.error(error);
+  });
   const codeInput = useRef(null);
   const recipient = challenge?.email;
   const revision = challenge?.removalRevision;
@@ -48,8 +52,9 @@ function LinkAddressDialog({ workspaceId, pending, onChange, onClose }) {
     void action.run(async () => {
       const { devCode, ...next } = await productApi(workspaceAddressPath(workspaceId, '/request'), { method: 'POST', body: { email: target } });
       const activeRequest = next.pending.find(address => address.email === target);
-      setChallenge({ ...activeRequest, email: target, devCode, resent: Boolean(challenge) });
+      setChallenge({ ...activeRequest, email: target, devCode });
       onChange(next);
+      toast.success('Verification code sent.');
     });
   }
 
@@ -81,11 +86,10 @@ function LinkAddressDialog({ workspaceId, pending, onChange, onClose }) {
             <>
               <label>Verification code<input ref={codeInput} key={revision ?? 'code'} name="code" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} data-initial-focus /></label>
               {challenge.expiresAt && <p className="product-field-hint">Code expires <time dateTime={challenge.expiresAt}>{formatDate(challenge.expiresAt)}</time>.</p>}
-              {challenge.resent && <p className="product-field-hint" role="status">A new verification code was sent.</p>}
               {challenge.devCode && <p className="product-dev-code">Local development code <strong>{challenge.devCode}</strong></p>}
             </>
           ) : <label>Email address<input key="email" type="email" autoComplete="off" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} placeholder="inbox@example.com" data-initial-focus /></label>}
-          <ProductNotice error={action.error} />
+          {[400, 401, 409, 422].includes(action.error?.status) && <ProductNotice error={action.error} />}
           <div className="product-actions">
             {challenge && <ProductButton styleType="text" className="product-workspace-resend" disabled={action.busy} onClick={() => requestCode(challenge.email)}>{sending ? 'Sending…' : 'Resend code'}</ProductButton>}
             <ProductButton styleType="secondary" disabled={action.busy} onClick={close}>Cancel</ProductButton>
@@ -98,7 +102,8 @@ function LinkAddressDialog({ workspaceId, pending, onChange, onClose }) {
 }
 
 function RemoveAddress({ workspaceId, address, pending, onChange }) {
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
   const label = pending ? 'Cancel request' : 'Remove email';
   const path = workspaceAddressPath(workspaceId);
 
@@ -106,7 +111,8 @@ function RemoveAddress({ workspaceId, address, pending, onChange }) {
     return action.run(async () => {
       const { email, removalRevision: revision } = address;
       if (!revision) {
-        onChange(await productApi(path), 'Review the current address status and try again.', { restoreFocus: true });
+        onChange(await productApi(path), '', { restoreFocus: true });
+        toast.info('Review the current address status and try again.');
         return;
       }
       try {
@@ -114,7 +120,8 @@ function RemoveAddress({ workspaceId, address, pending, onChange }) {
         onChange(next, pending ? 'Verification request cancelled.' : 'Linked email removed.');
       } catch (error) {
         if (error.status !== 409) throw error;
-        onChange(await productApi(path), error.message, { restoreFocus: true });
+        onChange(await productApi(path), '', { restoreFocus: true });
+        toast.error(error);
       }
     });
   }
@@ -128,7 +135,6 @@ function RemoveAddress({ workspaceId, address, pending, onChange }) {
       triggerLabel={pending ? `Cancel verification for ${address.email}` : `Remove ${address.email}`}
       onConfirm={remove}
       busy={action.busy}
-      error={action.error}
     />
   );
 }
@@ -138,7 +144,7 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
   const workspaceId = session.workspace.id;
   const { data, error, loading, reload } = resource;
   const [dialog, setDialog] = useState(null);
-  const [notice, setNotice] = useState('');
+  const toast = useToast();
   const tableRegion = useRef(null);
   const formatDate = useProductDate();
   const linked = data?.addresses.filter(address => !address.member).length ?? 0;
@@ -147,7 +153,7 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
 
   function changed(next, message = '', { restoreFocus = false } = {}) {
     onChange(next);
-    setNotice(message);
+    if (message) toast.success(message);
     if (restoreFocus) window.requestAnimationFrame(() => {
       const region = tableRegion.current;
       if (region && region.ownerDocument.activeElement === region.ownerDocument.body) region.focus({ preventScroll: true });
@@ -161,7 +167,7 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
       {canManage && !full && <ProductButton aria-haspopup="dialog" onClick={() => setDialog({})}><Plus size={17} aria-hidden="true" /> Add email</ProductButton>}
     </div>}
     {loading && <ProductLoading label="Loading linked addresses…" />}
-    <ProductNotice error={error}>{notice}</ProductNotice>
+    <ProductNotice error={error} />
     {error && <ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton>}
     {data && (
       <>

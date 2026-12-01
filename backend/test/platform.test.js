@@ -319,15 +319,59 @@ test("forms can be organized and duplicated within the owning workspace", async 
   assert.equal((await server.call(originalPath + "/duplicate", { cookie: outsider.cookie, json: {} })).status, 404);
 });
 
+test("form availability and confirmed removal stay bound to the selected workspace", async t => {
+  const server = await setup({ RUNTIME_ROLE: "api" });
+  t.after(() => server.close());
+  const { cookie, account } = await signIn(server, "form-lifecycle-owner@example.test");
+  const outsider = await signIn(server, "form-lifecycle-outsider@example.test");
+  const { id, accessKey } = await createForm(server, cookie, "Website support");
+  const path = `/forms/${id}`;
+  const scoped = workspace => `${path}?workspace=${workspace}`;
+  const current = scoped(account.workspace.id);
+  const different = scoped(outsider.account.workspace.id);
+  const patch = (url, json) => server.call(url, { cookie, method: "PATCH", json });
+  const remove = (url, confirmation, session = cookie) => server.call(url, {
+    cookie: session, method: "DELETE", json: { confirmation },
+  });
+  const send = message => server.call("/submit", { json: { access_key: accessKey, message } });
+  const original = await send("Before pause");
+  assert.equal(original.status, 200);
+  assert.equal((await patch(different, { active: false })).status, 409);
+  const paused = await patch(current, { active: false, emailGrouping: false });
+  assert.equal(paused.status, 200);
+  assert.equal(paused.data.form.active, false);
+  assert.equal(paused.data.form.emailGrouping, false);
+  assert.equal((await send("While paused")).status, 404);
+  const whilePaused = await server.call(path + "/submissions", { cookie });
+  assert.deepEqual(whilePaused.data.submissions.map(row => row.id), [original.data.submissionId]);
+  const resumed = await patch(current, { active: true });
+  assert.equal(resumed.data.form.active, true);
+  assert.equal(resumed.data.form.emailGrouping, false);
+  assert.equal((await send("After resume")).status, 200);
+
+  assert.equal((await remove(different, "Website support")).status, 409);
+  assert.equal((await remove(path, "Website support", outsider.cookie)).status, 404);
+  assert.equal((await patch(current, { name: "Customer support" })).status, 200);
+  assert.equal((await remove(current, "Website support")).status, 409);
+  assert.equal((await remove(current, "customer support")).status, 409);
+  assert.equal((await remove(current, "")).status, 400);
+  assert.equal((await server.call(path + "/submissions", { cookie })).data.total, 2);
+  assert.equal((await remove(current, "Customer support")).status, 200);
+  assert.equal((await server.call(path, { cookie })).status, 404);
+  assert.equal((await send("After deletion")).status, 404);
+  assert.equal((await server.call("/dashboard", { cookie })).data.totalSubmissions, 2);
+});
+
 test("form creation and duplication retry safely in the workspace shown to the caller", async t => {
   const server = await setup();
   t.after(() => server.close());
   const { cookie, account } = await signIn(server, "form-creation-retry@example.test");
   const workspace = account.workspace.id;
   const requestId = randomUUID();
+  const recipient = "workshop-inbox@example.test";
   const create = (changes = {}) => server.call("/forms", { cookie, json: {
     name: "Repair requests", websiteUrl: "workshop.example.test", workspace, requestId,
-    templateSlug: "basic-html-contact-form", ...changes,
+    recipientEmails: [recipient], templateSlug: "basic-html-contact-form", ...changes,
   } });
   const other = await server.call("/workspace", { cookie, json: { name: "Other workspace" } });
   assert.equal(other.status, 201);
@@ -341,6 +385,15 @@ test("form creation and duplication retry safely in the workspace shown to the c
   assert.deepEqual((await server.call("/forms", { cookie })).data.forms, []);
   await server.call("/workspace/switch", { cookie, json: { id: workspace } });
 
+  assert.equal((await create()).status, 400);
+  const proof = await server.call(`/workspace/notification-addresses/request?workspace=${workspace}`, { cookie, json: { email: recipient } });
+  assert.equal(proof.status, 200);
+  const verified = await server.call(`/workspace/notification-addresses/verify?workspace=${workspace}`, { cookie, json: {
+    email: recipient, code: proof.data.devCode,
+  } });
+  assert.equal(verified.status, 200);
+  assert.ok(verified.data.addresses.some(address => address.email === recipient));
+  assert.equal((await create({ recipientEmails: [recipient, account.user.email] })).status, 403);
   const invalid = await create({ websiteUrl: "ftp://workshop.example.test" });
   assert.equal(invalid.status, 400);
   const [first, retry] = await Promise.all([create(), create()]);
@@ -350,7 +403,9 @@ test("form creation and duplication retry safely in the workspace shown to the c
   assert.equal(retry.data.form.id, original.id);
   assert.equal(retry.data.form.accessKey, original.accessKey);
   assert.equal(original.websiteUrl, "https://workshop.example.test/");
+  assert.deepEqual(original.recipientEmails, [recipient]);
   assert.equal((await create({ name: "A different intent" })).status, 409);
+  assert.equal((await create({ recipientEmails: [account.user.email] })).status, 409);
 
   const copyRequest = randomUUID();
   const duplicate = (changes = {}) => server.call(`/forms/${original.id}/duplicate`, { cookie, json: {
@@ -360,6 +415,7 @@ test("form creation and duplication retry safely in the workspace shown to the c
   const copy = await duplicate();
   assert.equal(copy.status, 201);
   assert.equal(copy.data.form.templateSlug, original.templateSlug);
+  assert.deepEqual(copy.data.form.recipientEmails, [recipient]);
   assert.equal((await duplicate()).data.form.id, copy.data.form.id);
   assert.notEqual(copy.data.form.accessKey, original.accessKey);
   assert.deepEqual((await server.call(`/forms?workspace=${workspace}`, { cookie })).data.forms.map(form => form.id), [copy.data.form.id, original.id]);
@@ -889,6 +945,156 @@ test("filtered CSV exports match mailbox search across pages and preserve its da
   assert.equal((await download({ columns, filters: { field: "message" } })).status, 400);
   assert.equal((await server.call(base + `.csv?workspace=${randomUUID()}`, { cookie, json: { columns, filters } })).status, 409);
   assert.equal((await server.call(base + `/export-fields?workspace=${randomUUID()}`, { cookie })).status, 409);
+});
+
+test("selected submission export and moderation enforce the current folder as a batch", async t => {
+  const server = await setup({ RUNTIME_ROLE: "api", DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+  t.after(() => server.close());
+  const { account, cookie } = await signIn(server, "bulk-submissions-owner@example.test");
+  const member = await signIn(server, "bulk-submissions-reader@example.test");
+  const form = await createForm(server, cookie, "Inbox batch actions", { retentionDays: 30 });
+  const otherForm = await createForm(server, cookie, "Unrelated form");
+  const workspace = account.workspace.id;
+  const base = `/forms/${form.id}/submissions`;
+  const { db, pack } = server.store;
+  const asOf = Date.now();
+  const date = days => new Date(asOf + day * days).toISOString();
+  const seed = db.prepare("INSERT INTO submissions (id, form_id, fields, created_at, delivery_status, expires_at, spam_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const add = (id, name, { formId = form.id, created = -1, status = "delivered", expires = 40, spamAt = null } = {}) => {
+    seed.run(id, formId, pack({ name }), date(created), status, date(expires), spamAt);
+    return id;
+  };
+  const first = (await server.call("/submit", { json: { access_key: form.accessKey, name: "First" } })).data.submissionId;
+  assert.ok(first);
+  const second = add(randomUUID(), "Second");
+  const other = add(randomUUID(), "Another form", { formId: otherForm.id });
+  const expired = add(randomUUID(), "Expired", { expires: -1 });
+  const quarantined = add("quarantined-a", "Quarantined", { status: "quarantined", spamAt: date(-1) });
+  const pastRetention = add("quarantined-z", "Past retention", { created: -35, status: "quarantined", spamAt: date(-1) });
+  const outsideHistory = add(randomUUID(), "Outside visible history", { created: -35, spamAt: date(-1) });
+  const csvPath = base + `.csv?workspace=${workspace}`;
+  const bulkPath = base + `/bulk?workspace=${workspace}`;
+  const row = id => db.prepare("SELECT spam_at, delivery_status FROM submissions WHERE id = ?").get(id);
+  const queue = id => db.prepare("SELECT status FROM dispatch_jobs WHERE submission_id = ? AND kind = 'submission-email'").get(id).status;
+  const download = (ids, options = {}, session = cookie) => server.call(csvPath, {
+    cookie: session, json: { ids, columns: ["field:name"], ...options },
+  });
+  const moderate = (action, folder, ids, session = cookie) => server.call(bulkPath, { cookie: session, json: { action, folder, ids } });
+
+  const chosen = await server.call(csvPath + "&response=frame", { cookie, origin: appOrigin, method: "POST", body: new URLSearchParams({
+    folder: "inbox", ids: JSON.stringify([second, first, second]), columns: JSON.stringify(["field:name"]),
+  }) });
+  assert.equal(chosen.status, 200);
+  assert.equal(chosen.data, '"name"\r\n"Second"\r\n"First"\r\n');
+  for (const unavailable of [other, expired, quarantined, randomUUID()]) {
+    const stale = await download([first, unavailable]);
+    assert.equal(stale.status, 404);
+    assert.equal(stale.response.headers.has("Content-Disposition"), false);
+    assert.equal((await moderate("delete", "inbox", [first, unavailable])).status, 404);
+    assert.equal(row(first).spam_at, null);
+  }
+  assert.equal((await download([first], { filters: { days: 7 } })).status, 400);
+  assert.equal((await download([])).status, 400);
+  assert.equal((await moderate("restore", "inbox", [first])).status, 400);
+
+  db.prepare("INSERT INTO memberships (workspace, user_id, role) VALUES (?, ?, 'member')").run(workspace, member.account.user.id);
+  assert.equal((await server.call("/workspace/switch", { cookie: member.cookie, json: { id: workspace } })).status, 200);
+  assert.equal((await download([first], {}, member.cookie)).status, 200);
+  assert.equal((await moderate("spam", "inbox", [first], member.cookie)).status, 403);
+  assert.equal((await server.call(base + `/bulk?workspace=${randomUUID()}`, { cookie, json: { action: "spam", ids: [first] } })).status, 409);
+
+  assert.equal(queue(first), "queued");
+  const mark = await moderate("spam", "inbox", [first, second, first]);
+  assert.deepEqual(mark.data, { changed: 2, outsideHistory: 0 });
+  assert.equal(row(first).spam_at, row(second).spam_at);
+  assert.equal(queue(first), "canceled");
+  assert.equal(row(first).delivery_status, "canceled");
+  assert.equal((await download([first])).status, 404);
+  assert.equal((await download([second, first], { folder: "spam" })).data, '"name"\r\n"Second"\r\n"First"\r\n');
+
+  assert.equal((await moderate("restore", "spam", [quarantined, pastRetention])).status, 409);
+  assert.equal(row(quarantined).spam_at, date(-1));
+  assert.equal(row(quarantined).delivery_status, "quarantined");
+  const restored = await moderate("restore", "spam", [first, second, quarantined, outsideHistory]);
+  assert.deepEqual(restored.data, { changed: 4, outsideHistory: 1 });
+  assert.equal(row(quarantined).delivery_status, "restored");
+  assert.equal(queue(first), "canceled");
+
+  const attachment = randomUUID();
+  db.prepare("INSERT INTO attachments (id, submission_id, workspace, file_name, content_type, size, content) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(attachment, first, workspace, "fixture.txt", "text/plain", 1, pack("QQ=="));
+  assert.deepEqual((await moderate("delete", "inbox", [first, second])).data, { changed: 2, outsideHistory: 0 });
+  assert.equal(row(first), undefined);
+  assert.equal(row(second), undefined);
+  assert.ok(row(other));
+  assert.ok(row(quarantined));
+  assert.equal(db.prepare("SELECT id FROM attachments WHERE id = ?").get(attachment), undefined);
+});
+
+test("spam counts respect retention and folder visits are private to each viewer and form", async t => {
+  const server = await setup({ RUNTIME_ROLE: "api" });
+  t.after(() => server.close());
+  const { account, cookie } = await signIn(server, "spam-status-owner@example.test");
+  const teammate = await signIn(server, "spam-status-teammate@example.test");
+  const outsider = await signIn(server, "spam-status-outsider@example.test");
+  const form = await createForm(server, cookie, "Spam status");
+  const otherForm = await createForm(server, cookie, "Separate spam status");
+  const workspace = account.workspace.id;
+  const path = `/forms/${form.id}/submissions`;
+  const statusPath = path + "/spam-status";
+  const { db, pack } = server.store;
+  const now = Date.now();
+  const date = days => new Date(now + days * day).toISOString();
+  const insert = db.prepare(`INSERT INTO submissions (id, form_id, fields, created_at, spam_at, expires_at, delivery_status)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  function add({ formId = form.id, created = -2, flagged, expires = 30 } = {}) {
+    const id = randomUUID();
+    insert.run(id, formId, pack({ message: "Spam notice fixture" }), date(created), flagged === undefined ? null : date(flagged),
+      date(expires), flagged === undefined ? "delivered" : "quarantined");
+    return id;
+  }
+  const older = add({ flagged: -2 });
+  const newer = add({ created: -45, flagged: -1 });
+  const incoming = add();
+  add({ flagged: -8 });
+  add({ flagged: -1, expires: -0.5 });
+  add({ flagged: 1 });
+  add({ formId: otherForm.id, flagged: -1 });
+
+  const status = (session = cookie, url = statusPath) => server.call(url, { cookie: session });
+  const view = (through, session = cookie) => server.call(statusPath + `?workspace=${workspace}`, { cookie: session, json: { through } });
+  assert.deepEqual((await status()).data, { total: 2, firstNewAt: date(-2) });
+  assert.equal((await status(outsider.cookie)).status, 404);
+  assert.equal((await view(date(-2), outsider.cookie)).status, 409);
+  assert.equal((await server.call(statusPath, { cookie: outsider.cookie, json: { through: date(-2) } })).status, 404);
+  assert.equal((await server.call(statusPath, { cookie, origin: "https://outside.example.test", json: { through: date(-2) } })).status, 403);
+  assert.equal((await view("bad timestamp")).status, 400);
+
+  const firstVisit = await server.call(path + "?folder=spam", { cookie });
+  assert.deepEqual(firstVisit.data.submissions.map(row => row.id), [newer, older]);
+  assert.deepEqual((await status()).data, { total: 2, firstNewAt: date(-2) });
+  assert.deepEqual((await view(date(-2))).data, { viewedThrough: date(-2) });
+  assert.deepEqual((await status()).data, { total: 2, firstNewAt: date(-1) });
+
+  const moved = await server.call(`${path}/${incoming}`, { cookie, method: "PATCH", json: { folder: "spam" } });
+  assert.ok(moved.data.submission.spamAt > firstVisit.data.observedThrough);
+  const marked = await view(firstVisit.data.observedThrough);
+  assert.deepEqual(marked.data, { viewedThrough: firstVisit.data.observedThrough });
+  assert.deepEqual((await status()).data, { total: 3, firstNewAt: moved.data.submission.spamAt });
+  assert.deepEqual((await view(date(-2))).data, marked.data);
+  assert.deepEqual((await status()).data, { total: 3, firstNewAt: moved.data.submission.spamAt });
+  const secondVisit = await server.call(path + "/search", { cookie, json: { folder: "spam", q: "fixture" } });
+  assert.equal((await view(secondVisit.data.observedThrough)).status, 200);
+  assert.deepEqual((await status()).data, { total: 3, firstNewAt: null });
+  assert.deepEqual((await status(cookie, `/forms/${otherForm.id}/submissions/spam-status`)).data, { total: 1, firstNewAt: date(-1) });
+
+  db.prepare("INSERT INTO memberships (workspace, user_id, role) VALUES (?, ?, 'member')").run(workspace, teammate.account.user.id);
+  assert.equal((await server.call("/workspace/switch", { cookie: teammate.cookie, json: { id: workspace } })).status, 200);
+  assert.deepEqual((await status(teammate.cookie)).data, { total: 3, firstNewAt: date(-2) });
+  assert.equal((await view(secondVisit.data.observedThrough, teammate.cookie)).status, 200);
+  assert.deepEqual((await status(teammate.cookie)).data, { total: 3, firstNewAt: null });
+  assert.equal((await server.call(`/forms/${form.id}`, { method: "DELETE", cookie })).status, 200);
+  assert.equal(db.prepare("SELECT count(*) AS total FROM spam_folder_views WHERE form_id = ?").get(form.id).total, 0);
 });
 
 test("dashboard history filters retained submissions consistently across forms, inbox, and CSV", async t => {

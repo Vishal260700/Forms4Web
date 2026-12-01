@@ -1,12 +1,13 @@
-import { ChevronDown, Globe, KeyRound, Reply, Settings2, ShieldCheck, SlidersHorizontal, TriangleAlert } from 'lucide-react';
+import { ChevronDown, Globe, Reply, Settings2, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
-import { ProductButton, ProductConfirm, ProductLoading, ProductNotice } from './components';
+import { ProductButton, ProductLoading, ProductNotice } from './components';
 import FormNotifications from './FormNotifications';
 import { captchaWidgets } from './form-installation';
 import NotificationPreview, { FieldTemplateInput } from './NotificationPreview';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './form-delivery.css';
@@ -17,7 +18,6 @@ const sections = [
   ['security', 'Security settings'],
   ['autoresponder', 'Automatic replies'],
   ['advanced', 'Advanced options'],
-  ['danger', 'Danger zone'],
 ];
 
 const retentionPresets = new Map([
@@ -33,61 +33,54 @@ function submissionQuantity(count) {
 }
 
 function useFormSettings(form, onSaved, message) {
-  const action = useProductAction();
-  const [notice, setNotice] = useState('');
+  const toast = useToast();
+  const { busy, run } = useProductAction(toast.error);
 
   function save(body) {
-    setNotice('');
-    return action.run(async () => {
+    return run(async () => {
       const { form: updated } = await productApi(`/forms/${encodeURIComponent(form.id)}`, { method: 'PATCH', body });
       onSaved(updated);
-      setNotice(message);
+      toast.success(message);
     });
   }
 
-  return { ...action, notice, save };
+  return { busy, save };
 }
 
-function SettingsSection({ section, icon: Icon, color, children, description }) {
+function SettingsSection({ section, icon: Icon, color, children }) {
   const [, title] = sections.find(([id]) => id === section);
   return <section className="product-panel form-settings-panel" id={`form-settings-${section}`} aria-labelledby={`form-settings-heading-${section}`}>
     <header className="form-settings-heading">
       <span className="form-feature-icon" data-color={color}><Icon size={21} aria-hidden="true" /></span>
-      <div><h2 id={`form-settings-heading-${section}`} tabIndex={-1}>{title}</h2><p>{description}</p></div>
+      <h2 id={`form-settings-heading-${section}`} tabIndex={-1}>{title}</h2>
     </header>
     {children}
   </section>;
 }
 
-function SettingsNavigation({ owner }) {
-  const location = useLocation();
+function SettingsNavigation({ location, current, label }) {
   const picker = useRef(null);
   const summary = useRef(null);
-  const choices = sections.filter(([id]) => owner || id !== 'danger');
-  const destination = choices.find(([id]) => location.hash === `#form-settings-${id}`);
-  const [current, label] = destination ?? choices[0];
+  const { hash, key, search } = location;
 
   useEffect(() => {
     picker.current.open = false;
-    if (!destination) return;
+    if (hash !== `#form-settings-${current}`) return;
     // Wait until the workspace shell has handled focus for this navigation.
     const frame = requestAnimationFrame(() => {
-      const section = document.getElementById(`form-settings-${destination[0]}`);
+      const section = document.getElementById(`form-settings-${current}`);
       section?.querySelector('h2')?.focus({ preventScroll: true });
       section?.scrollIntoView({ block: 'start', behavior: 'instant' });
     });
     return () => cancelAnimationFrame(frame);
-  }, [destination, location.key]);
+  }, [current, hash, key]);
 
-  const links = <ul>{choices.map(([id, title]) => <li key={id}>
-    <Link to={{ search: location.search, hash: `#form-settings-${id}` }} aria-current={id === current ? 'location' : undefined}>{title}</Link>
+  const links = <ul>{sections.map(([id, title]) => <li key={id}>
+    <Link to={{ search, hash: `#form-settings-${id}` }} aria-current={id === current ? 'location' : undefined}>{title}</Link>
   </li>)}</ul>;
 
   return <nav className="product-panel form-settings-sidebar" aria-label="Settings sections">
-    <div className="form-settings-section-list">
-      <h2><Settings2 size={17} aria-hidden="true" /> On this page</h2>
-      {links}
-    </div>
+    <div className="form-settings-section-list">{links}</div>
     <details className="form-settings-picker" ref={picker} onToggle={event => {
       if (!event.currentTarget.open) return;
       const menu = event.currentTarget.querySelector('ul');
@@ -109,9 +102,8 @@ function SettingsNavigation({ owner }) {
 }
 
 function FormDetails({ form, onForm }) {
-  const { notice, error, busy, save } = useFormSettings(form, onForm, 'Form details saved.');
-  return <SettingsSection section="details" icon={Globe} color="lilac" description="Name the form and identify the website where you use it.">
-    <ProductNotice error={error}>{notice}</ProductNotice>
+  const { busy, save } = useFormSettings(form, onForm, 'Form details saved.');
+  return <SettingsSection section="details" icon={Globe} color="lilac">
     <form className="product-fields" onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -143,7 +135,7 @@ function FormSecurity({ form, session, onForm }) {
   const showLegacyRecaptcha = captcha === 'recaptcha-v3' && (showKeys || form.allowLegacyRecaptchaV3);
   const legacyCaptcha = Boolean(captchaWidgets[form.captchaProvider]) && !captchaProviders.includes(form.captchaProvider);
   const canEditDomains = webhooks || form.domains?.length > 0;
-  const { notice, error, busy, save } = useFormSettings(form, updated => {
+  const { busy, save } = useFormSettings(form, updated => {
     onForm(updated);
     setSiteKey(updated.captchaManaged ? '' : updated.captchaSiteKey || '');
     setSecret('');
@@ -164,8 +156,7 @@ function FormSecurity({ form, session, onForm }) {
     });
   }
 
-  return <SettingsSection section="security" icon={ShieldCheck} color="mint" description="Protect the public endpoint with spam checks, challenges, and trusted origins.">
-    <ProductNotice error={error}>{notice}</ProductNotice>
+  return <SettingsSection section="security" icon={ShieldCheck} color="mint">
     <form className="product-fields" onSubmit={submit}>
       <label>CAPTCHA provider<SelectField value={captchaChoice} onValueChange={choice => {
         setCaptchaChoice(choice);
@@ -216,13 +207,13 @@ function FormSecurity({ form, session, onForm }) {
   </SettingsSection>;
 }
 
-function FormAutoresponder({ form, session, onForm }) {
+function FormAutoresponder({ form, session, onForm, visible }) {
   const { search } = useLocation();
   const canCustomize = ['pro', 'business'].includes(session.workspace.plan);
   const hasCaptcha = form.captchaProvider && form.captchaProvider !== 'none';
   const [enabled, setEnabled] = useState(Boolean(form.autoresponseMessage));
   const [draft, setDraft] = useState(null);
-  const { notice, error, busy, save } = useFormSettings(form, onForm, 'Automatic reply settings saved.');
+  const { busy, save } = useFormSettings(form, onForm, 'Automatic reply settings saved.');
 
   useEffect(() => {
     if (!hasCaptcha) setEnabled(false);
@@ -241,9 +232,8 @@ function FormAutoresponder({ form, session, onForm }) {
     };
   }
 
-  return <SettingsSection section="autoresponder" icon={Reply} color="sky" description="Send an email confirmation to the person who submitted your form.">
+  return <SettingsSection section="autoresponder" icon={Reply} color="sky">
     {!canCustomize ? <div className="form-settings-locked"><p>Customize the reply message, subject, and sender your visitors see.</p><UpgradeFeatureButton feature="autoresponder">Unlock automatic replies</UpgradeFeatureButton></div> : <>
-      <ProductNotice error={error}>{notice}</ProductNotice>
       {!session.capabilities?.email && <p className="product-inline-note">This deployment saves your settings. Sending starts once SMTP is configured.</p>}
       {!hasCaptcha && <p className="product-inline-note"><Link to={{ search, hash: '#form-settings-security' }}>Set up CAPTCHA</Link> before enabling automatic replies.</p>}
       <form className="product-fields" onSubmit={event => {
@@ -266,14 +256,15 @@ function FormAutoresponder({ form, session, onForm }) {
         </div>
       </form>
     </>}
-    {draft && <NotificationPreview type="autoresponse" form={form} draft={draft} onClose={() => setDraft(null)} />}
+    {visible && draft && <NotificationPreview type="autoresponse" form={form} draft={draft} onClose={() => setDraft(null)} />}
   </SettingsSection>;
 }
 
 function RetentionImpact({ formId, onClose, onApplied }) {
   const path = `/forms/${encodeURIComponent(formId)}/retention`;
   const preview = useProductResource(path);
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
   const { data } = preview;
   const stale = action.error?.status === 409;
 
@@ -291,7 +282,7 @@ function RetentionImpact({ formId, onClose, onApplied }) {
     onClose={onClose} busy={action.busy}>
     {close => <>
       {preview.loading && <ProductLoading label="Checking stored submissions…" />}
-      <ProductNotice error={preview.error || action.error} />
+      <ProductNotice error={preview.error} />
       {data && <>
         <p>Saved storage policy <strong>{data.days === null ? 'Keep indefinitely' : retentionPresets.get(data.days) ?? `${data.days} days`}</strong></p>
         {data.affected > 0 ? <p>Update the expiry dates of {submissionQuantity(data.affected)} using their original submission dates.</p>
@@ -310,7 +301,8 @@ function RetentionImpact({ formId, onClose, onApplied }) {
   </WorkspaceDialog>;
 }
 
-function FormAdvanced({ form, session, onForm, onChanged }) {
+function FormAdvanced({ form, session, onChanged, visible, busy, onSave }) {
+  const toast = useToast();
   const { submissionHistoryDays, retentionDays, retentionMaxDays = 1095, canRetainIndefinitely } = session.workspace;
   const historyDays = submissionHistoryDays ?? retentionDays;
   const canChangeIntro = session.capabilities?.webhooks;
@@ -319,12 +311,12 @@ function FormAdvanced({ form, session, onForm, onChanged }) {
   const savedRetention = String(form.retentionDays ?? '');
   const [retention, setRetention] = useState(savedRetention);
   const [reviewRetention, setReviewRetention] = useState(false);
-  const [retentionResult, setRetentionResult] = useState('');
   const [draft, setDraft] = useState(null);
+  const [availability, setAvailability] = useState(null);
+  const active = availability ?? form.active;
   const choices = [...new Set([...retentionPresets.keys(), form.retentionDays])]
     .filter(days => Number.isInteger(days) && days > 0 && days <= retentionMaxDays)
     .sort((a, b) => a - b);
-  const { notice, error, busy, save } = useFormSettings(form, onForm, 'Advanced options saved.');
 
   function emailOptions(data) {
     return {
@@ -337,21 +329,18 @@ function FormAdvanced({ form, session, onForm, onChanged }) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const changedRetention = retention !== savedRetention && (retention !== 'forever' || canRetainIndefinitely);
-    const saved = await save({
+    const saved = await onSave({
       ...emailOptions(data),
-      active: !data.has('paused'),
       ...(changedRetention ? { retentionDays: retention === 'forever' ? retention : Number(retention) || null } : {}),
+      ...(active !== form.active && { active }),
     });
-    if (saved && changedRetention) openRetentionReview();
+    if (saved) {
+      setAvailability(null);
+      if (changedRetention) setReviewRetention(true);
+    }
   }
 
-  function openRetentionReview() {
-    setRetentionResult('');
-    setReviewRetention(true);
-  }
-
-  return <SettingsSection section="advanced" icon={SlidersHorizontal} color="gold" description="Fine-tune email threads, data storage, and incoming submissions.">
-    <ProductNotice error={error}>{notice}</ProductNotice>
+  return <SettingsSection section="advanced" icon={SlidersHorizontal} color="gold">
     <form className="product-fields" onSubmit={submit}>
       <label className="form-settings-switch"><span>Email grouping<span className="product-field-hint">Turn off to give each notification a unique subject so email clients can keep messages apart.</span></span><input name="emailGrouping" type="checkbox" role="switch" defaultChecked={form.emailGrouping !== false} /></label>
       <div className="form-settings-divider">
@@ -385,81 +374,57 @@ function FormAdvanced({ form, session, onForm, onChanged }) {
           <UpgradeFeatureButton feature="indefinite-retention" styleType="text">Explore indefinite storage</UpgradeFeatureButton>
         </div>}
       </div>
-      <div className="form-settings-divider">
-        <label className="form-settings-switch"><span>Pause submissions<span className="product-field-hint">Stop accepting new submissions while keeping saved ones in the inbox.</span></span><input name="paused" type="checkbox" role="switch" defaultChecked={!form.active} /></label>
-      </div>
+      <label className="form-settings-switch form-settings-divider">
+        <span>Disable form submissions<span className="product-field-hint">A paused form rejects new entries. Existing submissions and settings stay available.</span></span>
+        <input type="checkbox" role="switch" checked={!active} disabled={busy} onChange={event => {
+          const nextActive = !event.currentTarget.checked;
+          setAvailability(nextActive === form.active ? null : nextActive);
+        }} />
+      </label>
       <div className="product-actions">
         <ProductButton type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save advanced options'}</ProductButton>
         <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy}
           onClick={event => setDraft(emailOptions(new FormData(event.currentTarget.form)))}>Preview email changes</ProductButton>
       </div>
     </form>
-    {draft && <NotificationPreview form={form} draft={draft} onClose={() => setDraft(null)} />}
+    {visible && draft && <NotificationPreview form={form} draft={draft} onClose={() => setDraft(null)} />}
     <div className="form-settings-divider form-settings-locked">
       <div><h3>Stored submissions</h3><p>Review the impact of applying the saved storage policy to existing entries.</p></div>
       <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy || retention !== savedRetention}
-        onClick={openRetentionReview}>Review stored submissions</ProductButton>
+        onClick={() => setReviewRetention(true)}>Review stored submissions</ProductButton>
     </div>
-    <ProductNotice>{retentionResult}</ProductNotice>
-    {reviewRetention && <RetentionImpact formId={form.id} onClose={() => setReviewRetention(false)} onApplied={({ updated, expiring }) => {
+    {visible && reviewRetention && <RetentionImpact formId={form.id} onClose={() => setReviewRetention(false)} onApplied={({ updated, expiring }) => {
       setReviewRetention(false);
       const message = updated ? `Updated storage for ${submissionQuantity(updated)}.` : 'The storage policy is already applied.';
-      setRetentionResult(expiring ? `${message} ${submissionQuantity(expiring)} expired and will be deleted during cleanup.` : message);
+      toast.success(expiring ? `${message} ${submissionQuantity(expiring)} expired and will be deleted during cleanup.` : message);
       if (updated) onChanged();
     }} />}
   </SettingsSection>;
 }
 
-function FormDanger({ form, onForm, onChanged }) {
-  const navigate = useNavigate();
-  const rotateAction = useProductAction();
-  const removeAction = useProductAction();
-  const formPath = `/forms/${encodeURIComponent(form.id)}`;
+export default function FormSettings({ form, session, onForm, onChanged, advancedBusy, onSaveAdvanced }) {
+  const location = useLocation();
+  const [current, label] = sections.find(([id]) => location.hash === `#form-settings-${id}`) ?? sections[0];
+  const [visited, setVisited] = useState(() => new Set([current]));
+  if (!visited.has(current)) setVisited(new Set(visited).add(current));
 
-  function rotate() {
-    return rotateAction.run(async () => {
-      const { form: updated } = await productApi(`${formPath}/rotate-key`, { method: 'POST' });
-      onForm(updated);
-      navigate(`/app/forms/${form.id}`);
-    });
-  }
-
-  function remove() {
-    return removeAction.run(async () => {
-      await productApi(formPath, { method: 'DELETE' });
-      onChanged();
-      navigate('/app/forms', { replace: true });
-    });
-  }
-
-  return <SettingsSection section="danger" icon={TriangleAlert} color="rose" description="These actions affect any website using this form.">
-    <div className="form-settings-divider form-settings-locked">
-      <div><h3><KeyRound size={16} aria-hidden="true" /> Replace access key</h3><p>Generate a new key and revoke the current one.</p></div>
-      <ProductConfirm title="Replace this form’s key?" description="The current key stops accepting submissions as soon as the new key is created. Update your website after replacing it." confirmText="Replace access key" onConfirm={rotate} error={rotateAction.error} busy={rotateAction.busy} />
-    </div>
-    <div className="form-settings-divider form-settings-locked">
-      <div><h3>Delete form</h3><p>Permanently remove this form and all its stored submissions.</p></div>
-      <ProductConfirm title="Delete this form?" description="This permanently removes the form and its stored submissions. The access key will stop accepting requests." confirmText="Delete form" onConfirm={remove} error={removeAction.error} busy={removeAction.busy} />
-    </div>
-  </SettingsSection>;
-}
-
-export default function FormSettings({ form, session, onForm, onChanged }) {
-  const owner = session.workspace.role === 'owner';
   function update(updated) {
     onForm(updated);
-    if (updated.name !== form.name || updated.active !== form.active) onChanged();
+    if (updated.name !== form.name) onChanged();
   }
 
+  const cards = {
+    details: <FormDetails form={form} onForm={update} />,
+    email: <FormNotifications form={form} session={session} onForm={update} visible={current === 'email'} />,
+    security: <FormSecurity form={form} session={session} onForm={update} />,
+    autoresponder: <FormAutoresponder form={form} session={session} onForm={update} visible={current === 'autoresponder'} />,
+    advanced: <FormAdvanced form={form} session={session} onChanged={onChanged} visible={current === 'advanced'} busy={advancedBusy} onSave={onSaveAdvanced} />,
+  };
+
   return <div className="form-settings-layout">
-    <SettingsNavigation owner={owner} />
+    <SettingsNavigation location={location} current={current} label={label} />
     <div className="form-settings-panels">
-      <FormDetails form={form} onForm={update} />
-      <FormNotifications form={form} session={session} onForm={update} />
-      <FormSecurity form={form} session={session} onForm={update} />
-      <FormAutoresponder form={form} session={session} onForm={update} />
-      <FormAdvanced form={form} session={session} onForm={update} onChanged={onChanged} />
-      {owner && <FormDanger form={form} onForm={update} onChanged={onChanged} />}
+      {sections.map(([id]) => visited.has(id) && <div key={id} hidden={id !== current}>{cards[id]}</div>)}
     </div>
   </div>;
 }

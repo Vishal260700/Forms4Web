@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { ArrowUpRight, Check, Copy } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowUpRight, Copy } from 'lucide-react';
 import ProviderLink from '../ProviderLink.jsx';
 import { apiOrigin } from '../public-origin.js';
+import { useToast } from '../product/Toast';
 
 export function snippets(origin) {
   const endpoint = `${origin}/api/submit`;
@@ -59,22 +60,16 @@ function highlight(code) {
 }
 
 export function CopyButton({ value, label = 'Copy code' }) {
-  const [state, setState] = useState('idle');
-  useEffect(() => {
-    if (state === 'idle') return;
-    const timeout = setTimeout(() => setState('idle'), 2000);
-    return () => clearTimeout(timeout);
-  }, [state]);
+  const toast = useToast();
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
-      setState('copied');
+      toast.success('Copied to clipboard.');
     } catch {
-      setState('error');
+      toast.error('Could not copy. Select and copy the text manually.');
     }
   }
-  const text = state === 'copied' ? 'Copied' : state === 'error' ? 'Select and copy manually' : label;
-  return <button className="copy-button" type="button" onClick={copy}>{state === 'copied' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}<span aria-live="polite">{text}</span></button>;
+  return <button className="copy-button" type="button" onClick={copy}><Copy size={15} aria-hidden="true" />{label}</button>;
 }
 
 export function CodeBlock({ code, label = 'Code example' }) {

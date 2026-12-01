@@ -3,6 +3,7 @@ import { useState } from 'react';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductIconButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './workspace-team.css';
@@ -30,7 +31,10 @@ function TeamAccessField({ defaultValue = 'view', editorAvailable = true }) {
 }
 
 function TeamEditor({ member, editorAvailable, onChanged, onClose }) {
-  const { busy, error, run } = useProductAction();
+  const toast = useToast();
+  const { busy, error, run } = useProductAction(failure => {
+    if (![400, 409, 422].includes(failure.status)) toast.error(failure);
+  });
 
   function submit(event, close) {
     event.preventDefault();
@@ -53,7 +57,7 @@ function TeamEditor({ member, editorAvailable, onChanged, onClose }) {
     {close => <form className="product-fields" onSubmit={event => submit(event, close)}>
       {!member && <label>Email address<input required autoComplete="off" type="email" name="email" placeholder="teammate@example.com" maxLength={254} data-initial-focus /></label>}
       <TeamAccessField defaultValue={editorAvailable ? member?.access : 'view'} editorAvailable={editorAvailable} />
-      <ProductNotice error={error} />
+      {[400, 409, 422].includes(error?.status) && <ProductNotice error={error} />}
       <div className="product-actions">
         <ProductButton styleType="secondary" disabled={busy} onClick={close}>Cancel</ProductButton>
         <ProductButton type="submit" disabled={busy}>{member ? 'Save access' : 'Send invitation'}</ProductButton>
@@ -63,7 +67,8 @@ function TeamEditor({ member, editorAvailable, onChanged, onClose }) {
 }
 
 function ConfirmRemoval({ row, onChanged, onStale, onClose }) {
-  const { busy, error, run } = useProductAction();
+  const toast = useToast();
+  const { busy, run } = useProductAction(toast.error);
   const isInvitation = row.status === 'pending' || row.status === 'expired';
   const collection = isInvitation ? 'invitations' : 'members';
 
@@ -71,7 +76,6 @@ function ConfirmRemoval({ row, onChanged, onStale, onClose }) {
     description={isInvitation ? `${row.email} will need a new invitation to join.` : `${row.email} will need a new invitation to regain access.`}
     size="compact" danger busy={busy} onClose={onClose}>
     {close => <>
-      <ProductNotice error={error} />
       <div className="product-actions">
         <ProductButton styleType="secondary" disabled={busy} onClick={close} data-initial-focus>Go back</ProductButton>
         <ProductButton styleType="danger" disabled={busy} onClick={() => void run(async () => {
@@ -120,10 +124,9 @@ export default function TeamPage({ session }) {
   const { workspace, user } = session;
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [notice, setNotice] = useState('');
-  const [staleError, setStaleError] = useState(null);
   const [dialog, setDialog] = useState(null);
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
   const resource = useProductResource('/workspace/members', workspace.id, 10_000);
   const displayDate = useProductDate();
   const canManage = workspace.role === 'owner';
@@ -148,21 +151,15 @@ export default function TeamPage({ session }) {
   const start = (currentPage - 1) * pageSize;
 
   function changed(message) {
-    setStaleError(null);
-    setNotice(message);
+    toast.success(message);
     resource.reload();
   }
 
   function openDialog(next) {
-    setNotice('');
-    setStaleError(null);
-    action.clearError();
     setDialog(next);
   }
 
   function update(operation) {
-    setNotice('');
-    setStaleError(null);
     void action.run(operation);
   }
 
@@ -173,8 +170,9 @@ export default function TeamPage({ session }) {
         ...(row.url ? [{ label: 'Copy invitation link', icon: Copy, select: () => update(async () => {
           try {
             await navigator.clipboard.writeText(row.url);
-            setNotice('Invitation link copied.');
+            toast.success('Invitation link copied.');
           } catch {
+            toast.info('Select and copy the invitation link.');
             openDialog({ kind: 'link', row });
           }
         }) }] : []),
@@ -220,7 +218,7 @@ export default function TeamPage({ session }) {
         </div>}
       </div>
       {resource.loading && <ProductLoading label="Loading members…" />}
-      <ProductNotice error={action.error || staleError || resource.error}>{notice}</ProductNotice>
+      <ProductNotice error={resource.error} />
       {resource.error && <ProductButton styleType="secondary" onClick={resource.reload}>Reload members</ProductButton>}
       {resource.data && <>
         <div className="workspace-table-wrap" role="region" aria-label="Members table" tabIndex={0}>
@@ -250,7 +248,7 @@ export default function TeamPage({ session }) {
       </>}
     </section>
     {dialog?.kind === 'remove' && <ConfirmRemoval row={dialog.row} onChanged={changed} onStale={failure => {
-      setStaleError(failure);
+      toast.error(failure);
       resource.reload();
     }} onClose={() => setDialog(null)} />}
     {dialog?.kind === 'link' && <InvitationLinkDialog row={dialog.row} onClose={() => setDialog(null)} />}

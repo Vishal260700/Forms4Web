@@ -1,6 +1,7 @@
 import { Check, CircleAlert, ClipboardList, Copy, LoaderCircle } from 'lucide-react';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 import ProviderLink from '../ProviderLink.jsx';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 
 export function ProductBrand() {
@@ -57,25 +58,20 @@ export function ProductEmpty({ icon: Icon, heading, children, action }) {
 }
 
 export function ProductCopy({ value, label }) {
-  const [state, setState] = useState('initial');
-  const timer = useRef(0);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const toast = useToast();
 
   async function copy() {
-    clearTimeout(timer.current);
     try {
       await navigator.clipboard.writeText(value);
-      setState('copied');
+      toast.success('Copied to clipboard.');
     } catch {
-      setState('failed');
+      toast.error('Could not copy. Select and copy the text manually.');
     }
-    timer.current = window.setTimeout(() => setState('initial'), 3000);
   }
 
   return (
     <ProductButton styleType="secondary" onClick={copy}>
-      {state === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-      <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Select and copy the text' : label}</span>
+      <Copy size={16} aria-hidden="true" /> {label}
     </ProductButton>
   );
 }

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductCopy, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 
@@ -14,11 +15,13 @@ const supportedScopes = [
 const serverScope = { id: 'submissions:server', title: 'Server-only submissions' };
 
 function RevokeKey({ apiKey, onChanged }) {
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
   return <ProductConfirm title={`Revoke ${apiKey.name}?`} description="Requests using this key will stop working immediately." confirmText="Revoke key"
-    triggerIcon={Ban} triggerLabel={`Revoke ${apiKey.name}`} error={action.error} busy={action.busy} onConfirm={() => action.run(async () => {
+    triggerIcon={Ban} triggerLabel={`Revoke ${apiKey.name}`} busy={action.busy} onConfirm={() => action.run(async () => {
     await productApi(`/workspace/api-keys/${encodeURIComponent(apiKey.id)}`, { method: 'DELETE' });
     onChanged();
+    toast.success('API key revoked.');
   })} />;
 }
 
@@ -27,7 +30,11 @@ function ApiKeyDialog({ forms, canCreate, onChanged, onClose }) {
   const [formId, setFormId] = useState('');
   const [canSubmit, setCanSubmit] = useState(false);
   const [serverOnly, setServerOnly] = useState(false);
-  const action = useProductAction();
+  const toast = useToast();
+  const isKeyValidationError = error => [400, 422].includes(error.status) || error.message === 'Choose at least one permission.';
+  const action = useProductAction(error => {
+    if (!isKeyValidationError(error)) toast.error(error);
+  });
   const completed = useRef(null);
 
   useEffect(() => {
@@ -49,6 +56,7 @@ function ApiKeyDialog({ forms, canCreate, onChanged, onClose }) {
         });
         setToken(result.token);
         onChanged();
+        toast.success('API key created.');
       } catch (error) {
         if (error.status === 403) onChanged();
         throw error;
@@ -82,7 +90,7 @@ function ApiKeyDialog({ forms, canCreate, onChanged, onClose }) {
             <p className="product-field-hint">Use this permission for a private server that sends data directly. Requests using this key skip the form’s browser CAPTCHA and allowed-site checks.</p>
           </>}
         </fieldset>
-        <ProductNotice error={action.error} />
+        {action.error && isKeyValidationError(action.error) && <ProductNotice error={action.error} />}
         <div className="product-actions">
           <ProductButton styleType="secondary" onClick={close} disabled={action.busy}>Cancel</ProductButton>
           <ProductButton type="submit" disabled={action.busy || !canCreate}>{action.busy ? 'Creating…' : 'Create key'}</ProductButton>

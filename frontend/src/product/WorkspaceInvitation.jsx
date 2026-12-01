@@ -2,6 +2,7 @@ import { Mail } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { useToast } from './Toast';
 import { closeWorkspaceUserJot } from './WorkspaceUserJot';
 import './workspace-team.css';
 
@@ -38,7 +39,8 @@ export function WorkspaceInvitations({ session }) {
 export default function WorkspaceInvitation({ session, onSession }) {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { busy, error, run } = useProductAction();
+  const toast = useToast();
+  const { busy, run } = useProductAction(toast.error);
   const workspace = session.workspaces.find(item => item.id === id);
   const invitation = useProductResource(workspace ? null : `/workspace/invitations/${encodeURIComponent(id)}`);
   const canOpen = workspace || invitation.data?.accepted;
@@ -50,6 +52,7 @@ export default function WorkspaceInvitation({ session, onSession }) {
       const next = await productApi('/workspace/join', { method: 'POST', body: { id } });
       onSession(next);
       navigate('/app', { replace: true });
+      toast.success(canOpen ? 'Workspace opened.' : 'Invitation accepted.');
     });
   }
 
@@ -59,6 +62,7 @@ export default function WorkspaceInvitation({ session, onSession }) {
       closeWorkspaceUserJot(true);
       navigate(`/app/invite/${encodeURIComponent(id)}`, { replace: true });
       onSession(null);
+      toast.success('Signed out.');
     });
   }
 
@@ -72,7 +76,7 @@ export default function WorkspaceInvitation({ session, onSession }) {
       <p>Signed in as <strong>{session.user.email}</strong>.</p>
       {expiresAt && !canOpen && <p className="product-field-hint">Invitation expires <time dateTime={expiresAt}>{formatDate(expiresAt)}</time>.</p>}
       {invitation.loading && <ProductLoading label="Checking invitation…" />}
-      <ProductNotice error={error ?? invitation.error} />
+      <ProductNotice error={invitation.error} />
       <div className="product-actions">
         {(canOpen || invitation.data) && <ProductButton disabled={busy} onClick={openWorkspace}>{canOpen ? 'Open workspace' : 'Accept invitation'}</ProductButton>}
         <ProductButton disabled={busy} styleType="secondary" onClick={changeAccount}>Sign in with another email</ProductButton>

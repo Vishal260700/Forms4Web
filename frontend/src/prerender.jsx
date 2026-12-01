@@ -6,6 +6,7 @@ import { collections, NotFound } from './marketing/Catalog.jsx';
 import Home from './marketing/Home.jsx';
 import PublicLayout from './marketing/PublicLayout.jsx';
 import PublicPages from './marketing/PublicPages.jsx';
+import { ToastProvider } from './product/Toast.jsx';
 
 export { providerDestination } from './content/public-brand.js';
 
@@ -36,10 +37,12 @@ export const pages = [
 
 export function render(path) {
   return renderToString(<StaticRouter location={path}>
-    <Routes><Route element={<PublicLayout />}>
-      <Route index element={<Home />} />
-      <Route path="404" element={<NotFound />} />
-      <Route path="*" element={<PublicPages />} />
-    </Route></Routes>
+    <ToastProvider>
+      <Routes><Route element={<PublicLayout />}>
+        <Route index element={<Home />} />
+        <Route path="404" element={<NotFound />} />
+        <Route path="*" element={<PublicPages />} />
+      </Route></Routes>
+    </ToastProvider>
   </StaticRouter>);
 }

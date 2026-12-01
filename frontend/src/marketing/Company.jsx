@@ -6,6 +6,7 @@ import { statusPageUrl, xProfile } from '../content/public-brand.js';
 import { userJotPortal } from '../userjot.js';
 import ProviderLink from '../ProviderLink.jsx';
 import SelectField from '../SelectField.jsx';
+import { useToast } from '../product/Toast';
 import { PageIntro } from './Catalog.jsx';
 import { Faq } from './Home.jsx';
 import { usePageTitle } from './PublicLayout.jsx';
@@ -40,6 +41,7 @@ export function Help() {
 }
 
 function PublicSupport({ topicPicker }) {
+  const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -51,6 +53,7 @@ function PublicSupport({ topicPicker }) {
       await openUserJotWidget({ to: 'messages' });
     } catch {
       setFailed(true);
+      toast.error('UserJot is temporarily unavailable. Try opening support again.');
     } finally {
       setBusy(false);
     }
@@ -58,7 +61,6 @@ function PublicSupport({ topicPicker }) {
 
   return <div className="site-form">
     {topicPicker}
-    {failed && <p role="alert" className="form-error">UserJot is temporarily unavailable. Try opening support again.</p>}
     <button type="button" className="button button-yellow" disabled={busy} onClick={openSupport}>
       {busy ? 'Opening UserJot…' : failed ? 'Try again' : 'Open support in UserJot'}
     </button>
@@ -66,11 +68,11 @@ function PublicSupport({ topicPicker }) {
 }
 
 export function CompanyForm({ type }) {
+  const toast = useToast();
   const [params, setParams] = useSearchParams();
   const selected = params.get('type');
   const topic = type === 'contact' && ['privacy', 'starter', 'support'].includes(selected) ? selected : type;
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
   const [receipt, setReceipt] = useState(null);
   const receiptHeading = useRef(null);
   const nameInput = useRef(null);
@@ -93,7 +95,6 @@ export function CompanyForm({ type }) {
     if (topic === 'contact') next.delete('type');
     else next.set('type', topic);
     setParams(next, { replace: true });
-    setError('');
     setReceipt(null);
   }
 
@@ -111,16 +112,16 @@ export function CompanyForm({ type }) {
     if (topic === 'feedback') payload.considerForBoard = considerForBoard === 'yes';
     if (!payload.website) delete payload.website;
     setPending(true);
-    setError('');
     setReceipt(null);
     try {
       const response = await fetch('/api/support', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result?.ok !== true) throw new Error(result?.message || result?.error || 'We couldn’t send your request. Please try again.');
       setReceipt({ topic, message: detail.sent, id: result.id || result.requestId });
+      toast.success(detail.sent);
       form.reset();
     } catch (failure) {
-      setError(failure.message === 'Failed to fetch' ? 'The service is currently unreachable. Please try again.' : failure.message);
+      toast.error(failure.message === 'Failed to fetch' ? 'The service is currently unreachable. Please try again.' : failure.message);
     } finally {
       setPending(false);
     }
@@ -146,7 +147,6 @@ export function CompanyForm({ type }) {
         <label>{detail.message}<textarea name="message" required rows="6" minLength={5} maxLength={4000} /></label>
         {topic === 'feedback' && <label className="feedback-consent"><input name="considerForBoard" type="checkbox" value="yes" /><span>Allow Forms4Web to consider an edited summary for its on-site board. The team may publish that summary without your contact details.</span></label>}
         <div hidden><label>Leave empty<input name="botcheck" tabIndex={-1} autoComplete="off" /></label></div>
-        {error && <p role="alert" className="form-error">{error}</p>}
         <button type="submit" className="button button-yellow" disabled={pending}>{pending ? 'Sending…' : detail.label}</button>
       </form>}
       {hostedFeedback && <Link className="text-link feedback-on-site" to="/feedback/board">See ideas published on this site</Link>}

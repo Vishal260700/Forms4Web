@@ -128,7 +128,7 @@ export function UpgradePlansDialog({ workspace, feature, interval, onInterval, s
             <p>Current plan <strong>{planName(workspace.plan)}</strong></p>
             <BillingCycleSelector interval={interval} onInterval={onInterval} disabled={busy} />
           </div>
-          <ProductNotice error={portalError || error} />
+          <ProductNotice error={error} />
           {checkoutPrices.loading && <ProductLoading label="Loading current prices…" />}
           {checkoutPrices.error && <div className="product-actions">
             <ProductNotice error={checkoutPrices.error} />

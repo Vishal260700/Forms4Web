@@ -2,6 +2,7 @@ import { AlignLeft, Columns2, Eye, LayoutList, Mail, Moon, PanelTop, Rows3, Spar
 import { useState } from 'react';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductNotice } from './components';
+import { useToast } from './Toast';
 import NotificationPreview, { FieldTemplateInput } from './NotificationPreview';
 import RecipientPicker from './RecipientPicker';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -104,12 +105,12 @@ function CopyRecipientsDialog({ routing, data, onApply, onClose, onManage }) {
   </WorkspaceDialog>;
 }
 
-export default function FormNotifications({ form, session, onForm }) {
+export default function FormNotifications({ form, session, onForm, visible = true }) {
+  const toast = useToast();
   const canUseProTemplates = session.capabilities?.customNotificationHtml;
   const linkedAddresses = useLinkedAddresses(session.workspace.id);
   const { data, error, loading, reload } = linkedAddresses;
   const [routingDraft, setRoutingDraft] = useState(() => savedRouting(form));
-  const [notice, setNotice] = useState('');
   const [layout, setLayout] = useState(form.notificationLayout ?? 'plain');
   const [html, setHtml] = useState(form.notificationHtml ?? '');
   const [logoUrl, setLogoUrl] = useState(form.notificationLogoUrl ?? '');
@@ -117,7 +118,7 @@ export default function FormNotifications({ form, session, onForm }) {
   const [showCopies, setShowCopies] = useState(false);
   const [managingAddresses, setManagingAddresses] = useState(false);
   const [draft, setDraft] = useState(null);
-  const action = useProductAction();
+  const action = useProductAction(toast.error);
   const addresses = data?.addresses ?? [];
   const limit = data?.recipientLimit ?? 1;
   const selection = linkedRouting(routingDraft, data);
@@ -154,7 +155,6 @@ export default function FormNotifications({ form, session, onForm }) {
 
   function save(event) {
     event.preventDefault();
-    setNotice('');
     const formElement = event.currentTarget;
     const values = new FormData(formElement);
     void action.run(async () => {
@@ -169,16 +169,16 @@ export default function FormNotifications({ form, session, onForm }) {
       setHtml(updated.notificationHtml ?? '');
       setLogoUrl(updated.notificationLogoUrl ?? '');
       onForm(updated);
-      setNotice('Email configuration saved.');
+      toast.success('Email configuration saved.');
     });
   }
 
   return <section className="product-panel form-settings-panel" id="form-settings-email" aria-labelledby="form-settings-heading-email">
     <header className="form-settings-heading">
       <span className="form-feature-icon" data-color="rose"><Mail size={21} aria-hidden="true" /></span>
-      <div><h2 id="form-settings-heading-email" tabIndex={-1}>Email configuration</h2><p>Choose recipients and customize the message sent for each new submission.</p></div>
+      <h2 id="form-settings-heading-email" tabIndex={-1}>Email configuration</h2>
     </header>
-    <ProductNotice error={error || action.error}>{notice}</ProductNotice>
+    <ProductNotice error={error} />
     {loading && <p className="product-field-hint" role="status">Loading verified addresses…</p>}
     {error && <div className="product-actions"><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></div>}
     {data && <form className="product-fields" onSubmit={save}>
@@ -227,10 +227,10 @@ export default function FormNotifications({ form, session, onForm }) {
       {count > limit && <p className="product-field-hint" role="status">Remove recipients until the selection fits your plan.</p>}
       <div className="product-actions"><ProductButton type="submit" disabled={action.busy || !to.length || count > limit}>{action.busy ? 'Saving…' : 'Save email configuration'}</ProductButton></div>
     </form>}
-    {showCopies && data && <CopyRecipientsDialog routing={selection} data={data} onManage={manageAddresses}
+    {visible && showCopies && data && <CopyRecipientsDialog routing={selection} data={data} onManage={manageAddresses}
       onApply={(cc, bcc) => setRoutingDraft(current => ({ ...current, cc, bcc }))} onClose={() => setShowCopies(false)} />}
-    {managingAddresses && <LinkedEmailsDialog session={session} resource={linkedAddresses} onChange={updateAddresses} onClose={() => setManagingAddresses(false)} />}
-    {showTemplates && <NotificationTemplates form={form} layout={selectedTemplate?.id ?? 'plain'} canUseProTemplates={canUseProTemplates} onSelect={setLayout} onClose={() => setShowTemplates(false)} />}
-    {draft && <NotificationPreview form={form} draft={draft} onClose={() => setDraft(null)} />}
+    {visible && managingAddresses && <LinkedEmailsDialog session={session} resource={linkedAddresses} onChange={updateAddresses} onClose={() => setManagingAddresses(false)} />}
+    {visible && showTemplates && <NotificationTemplates form={form} layout={selectedTemplate?.id ?? 'plain'} canUseProTemplates={canUseProTemplates} onSelect={setLayout} onClose={() => setShowTemplates(false)} />}
+    {visible && draft && <NotificationPreview form={form} draft={draft} onClose={() => setDraft(null)} />}
   </section>;
 }

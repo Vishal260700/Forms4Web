@@ -128,7 +128,6 @@ img { display: block; max-width: 100%; }
 .demo-grid h3 { font-size: 1.15rem; }
 .example-send { display: inline-flex; min-height: 43px; align-items: center; justify-content: center; justify-self: start; gap: 7px; padding: 8px 13px; border: 1px solid var(--ink); border-radius: 8px; background: var(--yellow); font-size: .88rem; font-weight: 750; }
 .example-send:hover:not(:disabled) { background: #ffd166; }
-.demo-error { color: var(--error); font-size: .84rem; }
 .demo-inbox { display: flex; min-width: 0; flex-direction: column; padding: 14px; border: 1px solid #dcd1e5; border-radius: 10px; background: #f6f1f8; }
 .demo-inbox h3 { display: flex; align-items: center; gap: 7px; }
 .demo-inbox h3 svg { flex: none; color: var(--purple); }

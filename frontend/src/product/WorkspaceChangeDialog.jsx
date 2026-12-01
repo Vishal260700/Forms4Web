@@ -1,11 +1,15 @@
 import { useState } from 'react';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductNotice } from './components';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 
 export default function WorkspaceChangeDialog({ deleting, workspace, workspaceCount, onClose, onChanged }) {
   const [name, setName] = useState('');
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(error => {
+    if (![400, 409, 422].includes(error.status)) toast.error(error);
+  });
   const title = deleting ? 'Delete workspace' : 'Create workspace';
   const blocked = deleting && (workspaceCount < 2
     ? 'Add another workspace before deleting your only workspace.'
@@ -20,6 +24,7 @@ export default function WorkspaceChangeDialog({ deleting, workspace, workspaceCo
       const next = await productApi('/workspace', { method: deleting ? 'DELETE' : 'POST', body });
       close();
       onChanged(next);
+      toast.success(deleting ? 'Workspace deleted.' : 'Workspace created.');
     });
   }
 
@@ -32,7 +37,7 @@ export default function WorkspaceChangeDialog({ deleting, workspace, workspaceCo
             <input value={name} onChange={event => setName(event.target.value)} required maxLength={100} data-initial-focus
               autoComplete="off" placeholder={deleting ? workspace.name : 'Studio projects'} />
           </label>
-          <ProductNotice error={action.error} />
+          {[400, 409, 422].includes(action.error?.status) && <ProductNotice error={action.error} />}
           <div className="product-actions">
             <ProductButton styleType="secondary" onClick={close} disabled={action.busy}>Cancel</ProductButton>
             <ProductButton type="submit" styleType={deleting ? 'danger' : 'primary'} disabled={action.busy || !valid}>

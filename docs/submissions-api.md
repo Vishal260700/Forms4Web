@@ -115,8 +115,16 @@ Use Search submissions to find matching field values across every page of the se
 
 With a signed-in session, GET /api/forms/{formId}/submissions/{submissionId} returns an entry within its folder’s history window. Attachment entries give a file ID, name, content type, and size. Download a file at /api/forms/{formId}/submissions/{submissionId}/attachments/{fileId} using the same session.
 
+## Spot new spam
+
+The Spam badge counts entries still available in the folder. A dot marks activity since you last opened Spam. Opening the folder clears the dot for your account and keeps the total visible.
+
+## Manage selected submissions
+
+Use the checkboxes to select submissions on the current page. With form editing access, choose Move to Spam, Restore to Inbox, or Delete selected. Permanent deletion also removes the selected submissions’ attachments. If any selected submission is no longer available in the folder, refresh the page and select again.
+
 ## CSV export {#csv-export}
 
-Select Export in Inbox or Spam to pick columns, or Download full CSV to include identifiers, timestamps, delivery states, and the original fields as JSON. Both downloads cover the selected folder’s history window, including entries outside the current table filters. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.
+Choose Export selected to download the checked rows in table order. Select Export to choose columns for all matching rows or the entire visible history of the folder. Use table columns copies the table’s visible columns and their order. Download full CSV includes identifiers, timestamps, delivery states, and the original fields as JSON. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.
 
 * [Open the workspace](<https://app.bitebrake.com/app>)

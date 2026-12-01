@@ -158,7 +158,7 @@ export function createDispatch(config, store, googleSheets, formIntegrations, we
   }
 
   function terminalPayload(job, diagnostics) {
-    if (job.kind === "webhook") {
+    if (job.kind === "webhook" || job.kind === "google-sheets") {
       try {
         const { label, test } = unpack(job.payload);
         if (test) return pack({ test: { formId: test.formId, destinationId: test.destinationId, ...diagnostics } });
@@ -480,7 +480,8 @@ export function createDispatch(config, store, googleSheets, formIntegrations, we
       try {
         await deliverWithLease(job);
       } catch (error) {
-        if ((job.kind === "webhook" && job.submission_id === null) || job.attempts >= maxDeliveryAttempts) {
+        const integrationTest = (job.kind === "webhook" || job.kind === "google-sheets") && job.submission_id === null;
+        if (integrationTest || job.attempts >= maxDeliveryAttempts) {
           await finish(job, "failed");
         } else {
           const now = Date.now();

@@ -6,7 +6,7 @@ description: "Create an endpoint, install your form, and check its first submiss
 
 ## Create a form {#create-a-form}
 
-Open Forms4Web, sign in with Google, then choose New form. Name the form and copy the public access key from Setup. Create one form per destination when you need separate inboxes and settings.
+Sign in to Forms4Web and choose New form. Enter a name and the website where you’ll use it, then choose verified recipients. Use `localhost` for local testing. Copy the public access key from Setup after creating the form.
 
 * [Open form setup](<https://app.bitebrake.com/app/new>)
 
@@ -40,3 +40,7 @@ Once the form works, open Settings and add the hostnames allowed to submit. Incl
 
 * [Form customization](customizations.md)
 * [Troubleshooting](troubleshooting.md)
+
+## Pause or remove a form
+
+In Settings, open Advanced options, turn on Disable form submissions, and save. Pausing rejects new submissions and keeps the existing inbox and settings. To permanently remove the form, a workspace owner can open Danger zone and confirm with the current form name.

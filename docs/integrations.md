@@ -56,6 +56,8 @@ Use Send test to post one sample notification to a saved, active destination. Th
 
 Open the Integrations tab of a paid form and set up Google Sheets. Create a spreadsheet or use Google Picker to choose an editable file and select or create a tab. An existing tab can be blank or have unique plain-text headings in row 1 without gaps or extra spaces. Keep all existing data under those headings. If Forms4Web cannot check the data safely, choose a smaller tab or create a new one.
 
+When delivery is active, choose Send test in Google Sheets settings to add a sample row to the connected tab. Look for a submission ID starting with forms4web-test. The test uses synthetic data.
+
 Turn off Send new submissions to pause delivery while keeping the spreadsheet connected. Turn it on to send new submissions to the same tab. Submissions received while delivery is paused stay available in the form inbox.
 
 Field names match existing headings exactly. New columns go on the right, and submissions are written as literal values in rows reserved after the existing data. Keep the managed tab in its original order and use a separate tab for sorting or reporting. Detected heading changes or occupied reserved rows cause the affected delivery to fail.

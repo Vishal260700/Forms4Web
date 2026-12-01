@@ -6,6 +6,7 @@ import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { workspaceBillingPath } from './billing-workspace';
 import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate, useProductTimeZone } from './components';
+import { useToast } from './Toast';
 import './workspace-dashboard.css';
 
 // Activity buckets are already local calendar dates. Keep their labels on those dates.
@@ -198,7 +199,8 @@ export default function WorkspaceDashboard({ workspace, formsResource, onSession
   const query = new URLSearchParams({ workspace: workspace.id, include: 'overview', timeZone });
   if (range.days) query.set('days', range.days);
   const analytics = useProductResource(`/dashboard?${query}`, workspace.id, activityRefreshInterval);
-  const restore = useProductAction();
+  const toast = useToast();
+  const restore = useProductAction(toast.error);
   const sessionChanged = analytics.error?.status === 401 || analytics.error?.status === 409;
   const overview = sessionChanged ? undefined : analytics.data ?? lastOverview;
   const formCount = sessionChanged ? undefined : overview?.formCount ?? formsResource.data?.forms.length;
@@ -224,6 +226,7 @@ export default function WorkspaceDashboard({ workspace, formsResource, onSession
         onSession(await productApi('/workspace/switch', { method: 'POST', body: { id: workspace.id } }));
         formsResource.reload();
         analytics.reload();
+        toast.success(`Restored ${workspace.name}.`);
       });
     } else if (analytics.error?.status === 401) {
       onRefresh();
@@ -236,7 +239,7 @@ export default function WorkspaceDashboard({ workspace, formsResource, onSession
       <ProductSectionHeader title="Dashboard">Track form activity and your workspace’s monthly usage.</ProductSectionHeader>
       <DashboardStats workspace={workspace} totals={overview} formCount={formCount} unavailable={sessionChanged} />
       {analytics.error && <section className="product-panel">
-        <ProductNotice error={restore.error || analytics.error} />
+        <ProductNotice error={analytics.error} />
         <ProductButton styleType="secondary" disabled={restore.busy} onClick={reloadActivity}>
           {analytics.error.status === 409 ? `Restore ${workspace.name}` : analytics.error.status === 401 ? 'Sign in again' : 'Reload activity'}
         </ProductButton>

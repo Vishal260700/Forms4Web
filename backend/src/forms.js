@@ -91,6 +91,7 @@ const previewSubmissionId = "a1b2c3d4";
 const templatePreviewSchema = z.strictObject({ notificationLayout: z.enum(notificationLayouts) });
 const exampleCustomTemplate = "<h1>{{form.name}}</h1><p>From <strong>{field:name}</strong></p><blockquote>{field:message}</blockquote><p>{field:email}</p>";
 const mailboxSchema = z.object({ folder: z.enum(["inbox", "spam"]).default("inbox") });
+const spamViewSchema = z.strictObject({ through: z.iso.datetime({ precision: 3 }) });
 const analyticsSchema = z.object({ days: z.coerce.number().int().min(1).max(90).default(30) });
 const activityTimeZone = z.string().max(80).refine(value => {
   if (!/^[a-z][a-z0-9_+/-]*$/i.test(value)) return false;
@@ -104,7 +105,13 @@ const exportMetadata = [
 ];
 const exportSelection = z.array(z.string().min(1).max(106)).min(1).max(maxExportFields + exportMetadata.length);
 const moveSubmissionSchema = z.object({ folder: z.enum(["inbox", "spam"]) });
+const mailboxIds = z.array(z.string().min(1).max(200)).min(1).max(50).transform(ids => [...new Set(ids)]);
+const bulkMailboxSchema = mailboxSchema.extend({
+  action: z.enum(["spam", "restore", "delete"]), ids: mailboxIds,
+}).strict().refine(({ folder, action }) => action === "delete" || (action === "spam" ? folder === "inbox" : folder === "spam"),
+  "Choose an action for the current folder.");
 const duplicateSchema = z.object({ ...creationFields, name: nameSchema.optional() });
+const formDeletionConfirmation = z.string().min(1).max(100).optional();
 const reorderSchema = z.object({ relativeTo: z.uuid(), placement: z.enum(["before", "after"]) });
 const formOrderBatchSize = 400;
 const cursorSchema = z.object({
@@ -527,7 +534,15 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
       filter: visibility + " AND spam_at IS NULL AND created_at >= ?",
       values: [asOf, submissionHistoryCutoff(plan, asOf)],
     };
-    return { filter: visibility + " AND spam_at >= ?", values: [asOf, spamHistoryCutoff(plan, asOf)] };
+    return { filter: visibility + " AND spam_at BETWEEN ? AND ?", values: [asOf, spamHistoryCutoff(plan, asOf), asOf] };
+  }
+
+  async function mailboxSelection(formId, { filter, values }, selection, columns) {
+    const placeholders = selection.map(() => "?").join(", ");
+    const rows = await db.prepare(`SELECT ${columns} FROM submissions WHERE form_id = ? ${filter}
+      AND id IN (${placeholders}) ORDER BY id`).all(formId, ...values, ...selection);
+    if (rows.length !== selection.length) throw new HttpError(404, "Some selected submissions are no longer in this folder. Refresh the list and try again.");
+    return rows;
   }
 
   function mailboxView(mailbox, { folder, days, delivery, sort }, asOf) {
@@ -588,9 +603,9 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     }
   }
 
-  async function exportFieldNames(res, formId, view, matches) {
+  async function exportFieldNames(entries) {
     const keys = new Set();
-    for await (const { fields } of exportRows(res, formId, view, matches)) {
+    for await (const { fields } of entries) {
       for (const key of Object.keys(fields)) {
         keys.add(key);
         if (keys.size >= maxExportFields) return [...keys];
@@ -599,12 +614,14 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     return [...keys];
   }
 
+  function decodeCsvInput(input, message) {
+    if (typeof input !== "string") return input;
+    try { return JSON.parse(input); }
+    catch { throw new HttpError(400, message); }
+  }
+
   function resolveExportColumns(input) {
-    let selections = input;
-    if (typeof input === "string") {
-      try { selections = JSON.parse(input); }
-      catch { throw new HttpError(400, "Choose valid fields to export."); }
-    }
+    const selections = decodeCsvInput(input, "Choose valid fields to export.");
     return [...new Set(parse(exportSelection, selections))].map(key => {
       const metadata = exportMetadata.find(field => field.id === key);
       if (metadata) return metadata;
@@ -614,8 +631,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     });
   }
 
-  async function fullExportColumns(res, formId, view, matches) {
-    const keys = await exportFieldNames(res, formId, view, matches);
+  async function fullExportColumns(entries) {
+    const keys = await exportFieldNames(entries);
     return [
       { label: "id", read: row => row.id },
       { label: "created_at", read: row => row.created_at },
@@ -625,7 +642,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     ];
   }
 
-  async function sendMailboxCsv(res, formId, folder, view, columns, matches) {
+  async function sendMailboxCsv(res, folder, columns, entries) {
     if (res.destroyed) return;
     res.attachment(folder === "spam" ? "forms4web-spam.csv" : "forms4web-submissions.csv").type("text/csv; charset=utf-8");
     res.write(columns.map(column => csvCell(column.label)).join(",") + "\r\n");
@@ -633,7 +650,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const controller = new AbortController();
     void closed.then(() => controller.abort());
     try {
-      for await (const { row, fields } of exportRows(res, formId, view, matches)) {
+      for await (const { row, fields } of entries) {
         if (res.destroyed) return;
         const csvLine = columns.map(column => csvCell(column.read(row, fields))).join(",") + "\r\n";
         if (!res.write(csvLine)) await once(res, "drain", { signal: controller.signal });
@@ -729,9 +746,11 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
   });
 
   privateRouter.get("/forms/:id", requireSession, async (req, res) => {
-    const { workspace, plan } = req.actor;
+    const { workspace, plan, canManageForms } = req.actor;
     const form = await findForm(req.params.id, workspace, formCounts(nowIso(), plan));
-    res.json({ form: viewForm(form, req.actor) });
+    const details = viewForm(form, req.actor);
+    if (canManageForms) details.activeIntegrationCount = await formIntegrations.activeCount({ ...form, plan }, Boolean(config.googleSheets));
+    res.json({ form: details });
   });
 
   privateRouter.get("/forms/:id/analytics", requireSession, async (req, res) => {
@@ -742,7 +761,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   privateRouter.patch("/forms/:id", protectMutation, requireSession, requireFormManager, async (req, res) => {
     const input = parse(fieldsSchema, req.body);
-    const { workspace, plan } = req.actor;
+    const workspace = dashboardWorkspace(req);
+    const { plan } = req.actor;
     const form = await transaction(async () => {
       const old = await findForm(req.params.id, workspace);
       const previous = readFormSettings(old.settings);
@@ -870,12 +890,14 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   privateRouter.delete("/forms/:id", protectMutation, requireSession, requireOwner, async (req, res) => {
     const { id: formId } = req.params;
-    const { workspace } = req.actor;
+    const workspace = dashboardWorkspace(req);
+    const confirmation = parse(formDeletionConfirmation, req.body?.confirmation);
     await transaction(async () => {
       // Wait for in-flight submission accounting before capturing the daily aggregates.
       const lock = db.dialect === "postgres" ? " FOR NO KEY UPDATE" : "";
-      const form = await db.prepare("SELECT id FROM forms WHERE id = ? AND workspace = ?" + lock).get(formId, workspace);
+      const form = await db.prepare("SELECT name FROM forms WHERE id = ? AND workspace = ?" + lock).get(formId, workspace);
       if (!form) throw new HttpError(404, "Form not found.");
+      if (confirmation !== undefined && confirmation !== form.name) throw new HttpError(409, "The confirmation must match the current form name. Reload the page and try again.");
       await analytics.archiveForm(formId, workspace);
       await db.prepare("DELETE FROM forms WHERE id = ? AND workspace = ?").run(formId, workspace);
     }, { isolation: "read committed" });
@@ -908,7 +930,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   async function sendMailbox(req, res, { folder, offset, limit, sort, days, delivery, q, field }) {
     const asOf = nowIso();
-    const { workspace, plan } = req.actor;
+    const workspace = dashboardWorkspace(req);
+    const { plan } = req.actor;
     const form = await findForm(req.params.id, workspace, folder === "inbox" ? formCounts(asOf, plan) : undefined);
     const mailbox = mailboxFilter(folder, plan, asOf);
     const mailboxWhere = " WHERE form_id = ?" + mailbox.filter;
@@ -921,7 +944,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     let rows;
     let total;
     if (q) {
-      ({ rows, total } = await searchMailbox(res, form.id, throughTime(view, asOf), { limit, offset, q, field }));
+      const snapshot = folder === "spam" ? view : throughTime(view, asOf);
+      ({ rows, total } = await searchMailbox(res, form.id, snapshot, { limit, offset, q, field }));
       if (res.destroyed) return;
     } else {
       rows = await db.prepare("SELECT * FROM submissions" + where + " ORDER BY " + order + " LIMIT ? OFFSET ?")
@@ -930,7 +954,9 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
         .get(form.id, ...view.values)).count;
     }
     const submissions = await viewSubmissions(rows);
-    if (!res.destroyed) res.json({ submissions, total, folderTotal, limit, offset, spamHistoryDays: spamHistoryDays(plan) });
+    if (!res.destroyed) res.json({ submissions, total, folderTotal, limit, offset, spamHistoryDays: spamHistoryDays(plan),
+      ...(folder === "spam" && { observedThrough: asOf }),
+    });
   }
 
   privateRouter.get("/forms/:id/submissions", requireSession, async (req, res) => {
@@ -958,11 +984,41 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     await withMailboxSearch(req.actor.workspace, () => sendMailbox(req, res, options));
   });
 
+  privateRouter.get("/forms/:id/submissions/spam-status", requireSession, async (req, res) => {
+    const workspace = dashboardWorkspace(req);
+    const form = await findForm(req.params.id, workspace, { query: "SELECT id FROM forms" });
+    const { filter, values } = mailboxFilter("spam", req.actor.plan, nowIso());
+    const summary = await db.prepare(`
+      SELECT count(*) AS total, min(CASE WHEN spam_at > COALESCE((
+        SELECT viewed_through FROM spam_folder_views WHERE form_id = ? AND user_id = ?
+      ), '') THEN spam_at END) AS "firstNewAt"
+      FROM submissions WHERE form_id = ? ${filter}
+    `).get(form.id, req.actor.id, form.id, ...values);
+    res.json(summary);
+  });
+
+  privateRouter.post("/forms/:id/submissions/spam-status", protectMutation, requireSession, async (req, res) => {
+    const workspace = dashboardWorkspace(req);
+    const { through } = parse(spamViewSchema, req.body);
+    const viewedThrough = new Date(Math.min(Date.parse(through), Date.now())).toISOString();
+    const saved = await db.prepare(`
+      INSERT INTO spam_folder_views (form_id, user_id, viewed_through)
+      SELECT forms.id, memberships.user_id, ? FROM forms JOIN memberships ON memberships.workspace = forms.workspace
+      WHERE forms.id = ? AND forms.workspace = ? AND memberships.user_id = ? AND memberships.active = 1
+      ON CONFLICT (form_id, user_id) DO UPDATE SET viewed_through = CASE
+        WHEN excluded.viewed_through > spam_folder_views.viewed_through THEN excluded.viewed_through
+        ELSE spam_folder_views.viewed_through END
+      RETURNING viewed_through AS "viewedThrough"
+    `).get(viewedThrough, req.params.id, workspace, req.actor.id);
+    if (!saved) throw new HttpError(404, "Form not found.");
+    res.json(saved);
+  });
+
   privateRouter.get("/forms/:id/submissions/export-fields", requireSession, async (req, res) => {
     const asOf = nowIso();
     const form = await findForm(req.params.id, dashboardWorkspace(req));
     const { folder } = parse(mailboxSchema, req.query);
-    const fields = await exportFieldNames(res, form.id, mailboxFilter(folder, req.actor.plan, asOf));
+    const fields = await exportFieldNames(exportRows(res, form.id, mailboxFilter(folder, req.actor.plan, asOf)));
     if (res.destroyed) return;
     res.json({
       columns: [
@@ -977,8 +1033,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const form = await findForm(req.params.id, dashboardWorkspace(req));
     const { folder } = parse(mailboxSchema, req.query);
     const mailbox = mailboxFilter(folder, req.actor.plan, asOf);
-    const columns = await fullExportColumns(res, form.id, mailbox);
-    await sendMailboxCsv(res, form.id, folder, mailbox, columns);
+    const columns = await fullExportColumns(exportRows(res, form.id, mailbox));
+    await sendMailboxCsv(res, folder, columns, exportRows(res, form.id, mailbox));
   });
 
   privateRouter.post("/forms/:id/test-submission", protectMutation, requireSession, requireFormManager, async (req, res) => {
@@ -1002,21 +1058,29 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const workspace = dashboardWorkspace(req);
     const form = await findForm(req.params.id, workspace);
     const { folder } = parse(mailboxSchema, req.body);
-    let filters = req.body.filters;
-    if (typeof filters === "string") {
-      try { filters = JSON.parse(filters); }
-      catch { throw new HttpError(400, "Choose valid submission filters to export."); }
-    }
+    const filters = decodeCsvInput(req.body.filters, "Choose valid submission filters to export.");
+    const ids = decodeCsvInput(req.body.ids, "Choose valid submissions to export.");
+    if (filters !== undefined && ids !== undefined) throw new HttpError(400, "Choose either selected submissions or filtered results.");
     const selection = filters === undefined ? null : parse(exportFilterSchema, filters);
     const mailbox = mailboxFilter(folder, req.actor.plan, asOf);
-    const view = selection ? throughTime(mailboxView(mailbox, { ...selection, folder }, asOf), asOf) : mailbox;
+    const view = selection ? mailboxView(mailbox, { ...selection, folder }, asOf) : mailbox;
+    const snapshot = selection && folder === "inbox" ? throughTime(view, asOf) : view;
     const matches = mailboxMatcher(selection?.q, selection?.field);
 
+    let selectedEntries;
+    if (ids !== undefined) {
+      const order = parse(mailboxIds, ids);
+      const rows = await mailboxSelection(form.id, mailbox, order, "id, fields, created_at, delivery_status");
+      const byId = new Map(rows.map(row => [row.id, row]));
+      selectedEntries = order.map(id => ({ row: byId.get(id), fields: unpack(byId.get(id).fields) }));
+    }
+
     async function download() {
+      const entries = () => selectedEntries ?? exportRows(res, form.id, snapshot, matches);
       const columns = req.body.mode === "all" && req.body.columns === undefined
-        ? await fullExportColumns(res, form.id, view, matches)
+        ? await fullExportColumns(entries())
         : resolveExportColumns(req.body.columns);
-      await sendMailboxCsv(res, form.id, folder, view, columns, matches);
+      await sendMailboxCsv(res, folder, columns, entries());
     }
 
     if (matches) await withMailboxSearch(workspace, download);
@@ -1068,34 +1132,62 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   privateRouter.patch("/forms/:id/submissions/:submissionId", protectMutation, requireSession, requireFormManager, async (req, res) => {
     const { folder } = parse(moveSubmissionSchema, req.body);
-    const row = await transaction(async () => {
-      const submission = await findSubmission(req);
-      if (folder === "spam" && !submission.spam_at) {
-        const now = Date.now();
-        const canceled = await dispatch.cancelSubmission(submission.id);
-        const delivery = canceled.some(job => job.kind === "submission-email") ? "canceled" : submission.delivery_status;
-        return await db.prepare(`
-          UPDATE submissions SET spam_at = ?, spam_reason = ?, delivery_status = ? WHERE id = ? RETURNING *
-        `).get(new Date(now).toISOString(), "Marked as spam by the workspace", delivery, submission.id);
-      }
-      if (folder === "inbox" && submission.spam_at) {
-        if (submission.delivery_status === "quarantined") {
-          const form = await lockFormForAdmission(submission.form_id);
-          if (!form) throw new HttpError(404, "Form not found.");
-          const expiresAt = submissionExpiry(submission.created_at, unpack(form.settings).retentionDays, form.plan);
-          if (expiresAt !== null && expiresAt <= Date.now()) throw new HttpError(409, "This entry is older than the form's inbox retention window.");
-          return await db.prepare(`
-            UPDATE submissions SET spam_at = NULL, spam_reason = NULL, delivery_status = 'restored', expires_at = ?
-            WHERE id = ? RETURNING *
-          `).get(expiresAt === null ? null : new Date(expiresAt).toISOString(), submission.id);
-        }
-        return await db.prepare("UPDATE submissions SET spam_at = NULL, spam_reason = NULL WHERE id = ? RETURNING *")
-          .get(submission.id);
-      }
-      return submission;
-    });
+    const row = await transaction(async () => moveMailboxEntry(await findSubmission(req), folder, nowIso()));
     const inDashboardHistory = Boolean(row.spam_at) || row.created_at >= submissionHistoryCutoff(req.actor.plan, nowIso());
     res.json({ submission: await viewSubmission(row, req.actor.plan), inDashboardHistory });
+  });
+
+  async function moveMailboxEntry(submission, folder, asOf, formForRetention) {
+    if (folder === "spam" && !submission.spam_at) {
+      const canceled = await dispatch.cancelSubmission(submission.id);
+      const delivery = canceled.some(job => job.kind === "submission-email") ? "canceled" : submission.delivery_status;
+      return await db.prepare(`
+        UPDATE submissions SET spam_at = ?, spam_reason = ?, delivery_status = ? WHERE id = ? RETURNING *
+      `).get(asOf, "Marked as spam by the workspace", delivery, submission.id);
+    }
+    if (folder === "inbox" && submission.spam_at) {
+      if (submission.delivery_status === "quarantined") {
+        const form = formForRetention ?? await lockFormForAdmission(submission.form_id);
+        if (!form) throw new HttpError(404, "Form not found.");
+        const expiresAt = submissionExpiry(submission.created_at, unpack(form.settings).retentionDays, form.plan);
+        if (expiresAt !== null && expiresAt <= Date.parse(asOf)) throw new HttpError(409, "This entry is older than the form's inbox retention window.");
+        return await db.prepare(`
+          UPDATE submissions SET spam_at = NULL, spam_reason = NULL, delivery_status = 'restored', expires_at = ?
+          WHERE id = ? RETURNING *
+        `).get(expiresAt === null ? null : new Date(expiresAt).toISOString(), submission.id);
+      }
+      return await db.prepare("UPDATE submissions SET spam_at = NULL, spam_reason = NULL WHERE id = ? RETURNING *")
+        .get(submission.id);
+    }
+    return submission;
+  }
+
+  privateRouter.post("/forms/:id/submissions/bulk", protectMutation, requireSession, requireFormManager, async (req, res) => {
+    const workspace = dashboardWorkspace(req);
+    const { action, folder, ids } = parse(bulkMailboxSchema, req.body);
+    const result = await transaction(async () => {
+      const asOf = nowIso();
+      const { plan } = req.actor;
+      const form = await findForm(req.params.id, workspace, { query: "SELECT id FROM forms" });
+      const rows = await mailboxSelection(form.id, mailboxFilter(folder, plan, asOf), ids,
+        "id, form_id, created_at, spam_at, delivery_status");
+      if (action === "delete") {
+        const placeholders = rows.map(() => "?").join(", ");
+        const { changes } = await db.prepare(`DELETE FROM submissions WHERE form_id = ? AND id IN (${placeholders})`).run(form.id, ...rows.map(row => row.id));
+        return { changed: changes, outsideHistory: 0 };
+      }
+      const destination = action === "restore" ? "inbox" : "spam";
+      const formForRetention = action === "restore" && rows.some(row => row.delivery_status === "quarantined")
+        ? await lockFormForAdmission(form.id) : undefined;
+      const cutoff = submissionHistoryCutoff(plan, asOf);
+      let outsideHistory = 0;
+      for (const row of rows) {
+        const moved = await moveMailboxEntry(row, destination, asOf, formForRetention);
+        if (!moved.spam_at && moved.created_at < cutoff) outsideHistory++;
+      }
+      return { changed: rows.length, outsideHistory };
+    });
+    res.json(result);
   });
 
   privateRouter.delete("/forms/:id/submissions/:submissionId", protectMutation, requireSession, requireFormManager, async (req, res) => {

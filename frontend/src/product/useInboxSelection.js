@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { useToast } from './Toast';
 
 const cellSelector = '[data-submission-cell]';
 const arrowOffsets = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
@@ -6,10 +7,6 @@ const arrowOffsets = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], 
 function selectedCell(target) {
   if (target.closest('button')) return null;
   return target.closest(cellSelector);
-}
-
-function cellPosition(cell) {
-  return [cell.parentElement.sectionRowIndex, cell.cellIndex];
 }
 
 function rectangle([startRow, startColumn], [endRow, endColumn]) {
@@ -24,27 +21,31 @@ function spreadsheetCell(text) {
   return /["\t\r\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
 }
 
-export function useInboxSelection(rows, columns, table, onOpen, reveal) {
+export function useInboxSelection(rows, columns, table, columnOffset, onOpen, reveal) {
+  const toast = useToast();
   const view = useMemo(() => JSON.stringify([rows.map(row => row.id), columns.map(column => column.id)]), [rows, columns]);
   const [saved, setSelection] = useState(null);
-  const [copied, setCopied] = useState(null);
   const pointer = useRef(null);
   const selection = saved?.view === view ? saved : null;
   const range = selection && rectangle(selection.anchor, selection.active);
   const count = range ? (range.bottom - range.top + 1) * (range.right - range.left + 1) : 0;
+  const copyMessage = count > 1 ? `Copied ${count.toLocaleString()} cells.` : 'Copied one cell.';
   const focused = selection?.active ?? [0, 0];
 
   function setRange(anchor, active) {
     setSelection({ view, anchor, active });
-    setCopied(null);
   }
 
   function select(position, extend, origin = position) {
     setRange(extend ? selection?.anchor ?? origin : position, position);
   }
 
+  function cellPosition(cell) {
+    return [cell.parentElement.sectionRowIndex, cell.cellIndex - columnOffset];
+  }
+
   function focusCell([row, column], scroll) {
-    const cell = table.current?.tBodies[0]?.rows[row]?.cells[column];
+    const cell = table.current?.tBodies[0]?.rows[row]?.cells[column + columnOffset];
     cell?.focus({ preventScroll: !scroll });
     if (scroll && cell) reveal(cell);
   }
@@ -58,9 +59,9 @@ export function useInboxSelection(rows, columns, table, onOpen, reveal) {
     if (!range) return;
     try {
       await navigator.clipboard.writeText(clipboardText());
-      setCopied({ selection, status: count === 1 ? 'Copied one cell.' : `Copied ${count.toLocaleString()} cells.` });
+      toast.success(copyMessage);
     } catch {
-      setCopied({ selection, status: 'Copy couldn’t access the clipboard. Select a cell and use your keyboard’s copy shortcut.' });
+      toast.error('Copy couldn’t access the clipboard. Select a cell and use your keyboard’s copy shortcut.');
     }
   }
 
@@ -71,10 +72,10 @@ export function useInboxSelection(rows, columns, table, onOpen, reveal) {
     if (!range) {
       const [row, column] = cellPosition(cell);
       event.clipboardData.setData('text/plain', spreadsheetCell(rows[row].cells[column]));
-      return;
+    } else {
+      event.clipboardData.setData('text/plain', clipboardText());
     }
-    event.clipboardData.setData('text/plain', clipboardText());
-    setCopied({ selection, status: count === 1 ? 'Copied one cell.' : `Copied ${count.toLocaleString()} cells.` });
+    toast.success(copyMessage);
   }
 
   function onKeyDown(event) {
@@ -115,7 +116,6 @@ export function useInboxSelection(rows, columns, table, onOpen, reveal) {
       focusCell(end, false);
     } else if (key === 'Escape' && selection) {
       setSelection(null);
-      setCopied(null);
     } else if (key === 'Enter' && !command) {
       event.preventDefault();
       onOpen(rows[row].id);
@@ -157,8 +157,7 @@ export function useInboxSelection(rows, columns, table, onOpen, reveal) {
 
   return {
     count,
-    status: copied && copied.selection === selection ? copied.status
-      : count > 0 ? `${count.toLocaleString()} ${count === 1 ? 'cell' : 'cells'} selected.` : '',
+    status: count > 0 ? `${count.toLocaleString()} ${count === 1 ? 'cell' : 'cells'} selected.` : '',
     copySelection,
     cellProps(row, column) {
       const current = focused[0] === row && focused[1] === column;

@@ -1,0 +1,78 @@
+.app-toast-layer,
+.app-toast-layer[popover] {
+  position: fixed;
+  z-index: 100;
+  inset: auto auto 0 0;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  pointer-events: none;
+}
+
+.app-toast-viewport {
+  position: fixed;
+  inset-block-end: max(1rem, env(safe-area-inset-bottom));
+  left: max(1rem, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: .5rem;
+  inline-size: min(26rem, calc(100vw - max(1rem, env(safe-area-inset-left)) - max(1rem, env(safe-area-inset-right))));
+  max-block-size: calc(100dvh - 2rem);
+  pointer-events: none;
+}
+
+body:has(.workspace-shell[data-theme="dark"]) .app-toast-layer { color-scheme: dark; }
+
+.app-toast {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .65rem;
+  width: fit-content;
+  max-inline-size: 100%;
+  padding: .38rem .42rem .38rem .75rem;
+  border: 1px solid light-dark(#cfc1da, #685776);
+  border-radius: .75rem;
+  background: light-dark(#fffdfb, #26202d);
+  color: light-dark(#281d37, #f4edf9);
+  box-shadow: 0 5px 20px light-dark(#281d3729, #0008);
+  font: 650 .9rem/1.4 var(--body, Arial, sans-serif);
+  pointer-events: auto;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+
+.app-toast[data-limited] { display: none; }
+.app-toast[data-starting-style], .app-toast[data-ending-style] { opacity: 0; transform: translateX(-.6rem); }
+.app-toast[data-ending-style] { pointer-events: none; }
+dialog .app-toast { pointer-events: none; }
+dialog .app-toast:not([data-ending-style]) .app-toast-close { pointer-events: auto; }
+.app-toast-icon { color: light-dark(#684399, #d6b4ff); }
+.app-toast[data-type="success"] .app-toast-icon { color: light-dark(#285d46, #a9e1c6); }
+.app-toast[data-type="error"] .app-toast-icon { color: light-dark(#8a243d, #ffb0c0); }
+.app-toast-message { margin: 0; overflow-wrap: anywhere; }
+
+.app-toast-close {
+  display: grid;
+  place-items: center;
+  inline-size: 2rem;
+  block-size: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: .45rem;
+  background: transparent;
+  color: light-dark(#62566e, #c0b3ca);
+}
+
+.app-toast-close:hover { background: light-dark(#f0e9f6, #3b2c4a); }
+
+@media (pointer: coarse) {
+  .app-toast-close { inline-size: 2.75rem; block-size: 2.75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-toast { transition: none; }
+}

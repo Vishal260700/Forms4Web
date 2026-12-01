@@ -163,7 +163,9 @@ test("Notion stores its connection securely and creates pages for tests and new 
     return state?.status === "failed" && state;
   });
   assert.equal(failed.attempts, 1);
+  assert.equal((await call(`/forms/${record.id}`, { cookie })).data.form.activeIntegrationCount, 1);
   assert.equal((await update({ enabled: false })).status, 200);
+  assert.equal((await call(`/forms/${record.id}`, { cookie })).data.form.activeIntegrationCount, 0);
   assert.equal((await call(tests, { method: "POST", cookie })).status, 409);
   const paused = await submit("Stay in the inbox");
   assert.equal(paused.status, 200);

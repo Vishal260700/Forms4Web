@@ -4,6 +4,7 @@ import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { workspaceBillingPath } from './billing-workspace';
 import { ProductButton, ProductConfirm, ProductLoading, ProductNotice, useProductDate } from './components';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UserJotButton } from './WorkspaceUserJot';
 
@@ -39,14 +40,19 @@ const verificationLabels = {
 };
 const supportedTaxTypes = 'https://docs.stripe.com/api/tax_ids/customer_create#customer_create_tax_id-type';
 
+function isBillingInputError(error) {
+  return [400, 422].includes(error?.status);
+}
+
 function CustomerDetailsForm({ workspaceId, saved, onSaved }) {
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(error => {
+    if (!isBillingInputError(error)) toast.error(error);
+  });
   const countryHint = useId();
-  const [notice, setNotice] = useState('');
 
   function save(event) {
     event.preventDefault();
-    setNotice('');
     const fields = new FormData(event.currentTarget);
     const body = {};
     for (const key of ['email', 'name', 'registrationNumber']) {
@@ -57,7 +63,7 @@ function CustomerDetailsForm({ workspaceId, saved, onSaved }) {
     if (Object.keys(address).some(key => address[key] !== saved.address[key])) body.address = address;
     void action.run(async () => {
       const updated = await productApi(workspaceBillingPath(path, workspaceId), { method: 'PATCH', body });
-      setNotice('Billing information saved.');
+      toast.success('Billing information saved.');
       onSaved(updated);
     });
   }
@@ -82,14 +88,15 @@ function CustomerDetailsForm({ workspaceId, saved, onSaved }) {
           ))}
         </div>
       </fieldset>
-      <ProductNotice error={action.error}>{notice}</ProductNotice>
+      {isBillingInputError(action.error) && <ProductNotice error={action.error} />}
       <div className="product-actions"><ProductButton type="submit" disabled={action.busy}>{action.busy ? 'Saving…' : 'Save billing information'}</ProductButton></div>
     </form>
   );
 }
 
 function TaxIdRow({ workspaceId, taxId, onRemoved }) {
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
   const { id, type, value, verification } = taxId;
 
   function remove() {
@@ -108,22 +115,23 @@ function TaxIdRow({ workspaceId, taxId, onRemoved }) {
       {verification && <span className="product-pill" data-state={verification === 'verified' ? 'good' : undefined}>{verificationLabels[verification]}</span>}
       <ProductConfirm title="Remove this tax ID?" description="Stripe will remove this ID from your customer record for future invoices."
         confirmText="Remove tax ID" triggerIcon={Trash2} triggerLabel={`Remove tax ID ending in ${value.slice(-4)}`}
-        onConfirm={remove} error={action.error} busy={action.busy} />
+        onConfirm={remove} busy={action.busy} />
     </li>
   );
 }
 
 function TaxIds({ workspaceId, resource, onChanged }) {
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(error => {
+    if (!isBillingInputError(error)) toast.error(error);
+  });
   const [type, setType] = useState('');
-  const [notice, setNotice] = useState('');
   const taxIds = resource.data?.taxIds;
 
   function add(event) {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
-    setNotice('');
     void action.run(async () => {
       await productApi(workspaceBillingPath(path + '/tax-ids', workspaceId), {
         method: 'POST',
@@ -131,7 +139,7 @@ function TaxIds({ workspaceId, resource, onChanged }) {
       });
       form.reset();
       setType('');
-      setNotice('Tax ID saved in Stripe.');
+      toast.success('Tax ID saved in Stripe.');
       resource.reload();
       onChanged();
     });
@@ -141,17 +149,18 @@ function TaxIds({ workspaceId, resource, onChanged }) {
     <section className="product-billing-details-section">
       <h3>VAT and tax IDs</h3>
       <p>Stripe uses these IDs on your invoices. Verification status comes from Stripe.</p>
-      <ProductNotice error={resource.error || action.error}>{notice}</ProductNotice>
+      <ProductNotice error={resource.error} />
       {resource.loading && <ProductLoading label="Loading tax IDs…" />}
       {resource.error && <div className="product-actions"><ProductButton styleType="secondary" onClick={resource.reload}>Reload tax IDs</ProductButton></div>}
       {taxIds?.length > 0 && <ul className="product-team-list product-invoice-list">
         {taxIds.map(taxId => <TaxIdRow key={taxId.id} workspaceId={workspaceId} taxId={taxId} onRemoved={() => {
-          setNotice('Tax ID removed from Stripe.');
+          toast.success('Tax ID removed from Stripe.');
           resource.reload();
           onChanged();
         }} />)}
       </ul>}
       {taxIds?.length < resource.data?.limit && <form className="product-fields" onSubmit={add}>
+        {isBillingInputError(action.error) && <ProductNotice error={action.error} />}
         <div className="product-billing-details-grid">
           <label>Tax ID type
             <SelectField name="type" required value={type} onValueChange={setType} options={[
@@ -197,9 +206,11 @@ function InvoiceBillingSnapshot({ billing, saved, taxIds }) {
 function LatestInvoice({ workspaceId, saved, taxIds, onOpenSupport }) {
   const invoicePath = workspaceBillingPath(path + '/latest-draft', workspaceId);
   const resource = useProductResource(invoicePath, workspaceId);
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(error => {
+    if (error.status !== 409) toast.error(error);
+  });
   const format = useProductDate(invoiceDate);
-  const [notice, setNotice] = useState('');
   const draft = resource.data?.draft;
   const issued = resource.data?.issued;
   const invoiceBilling = (draft || issued)?.billing;
@@ -207,14 +218,13 @@ function LatestInvoice({ workspaceId, saved, taxIds, onOpenSupport }) {
   const stale = action.error?.status === 409;
 
   function sync() {
-    setNotice('');
     void action.run(async () => {
       await productApi(invoicePath, { method: 'POST', body: {
         invoiceId: draft.id,
         savedRegistrationNumber: draft.savedRegistrationNumber,
         draftRegistrationNumber: draft.registrationNumber,
       } });
-      setNotice('The latest draft uses your saved company registration number.');
+      toast.success('The latest draft uses your saved company registration number.');
       resource.reload();
     });
   }
@@ -222,7 +232,7 @@ function LatestInvoice({ workspaceId, saved, taxIds, onOpenSupport }) {
   return (
     <section className="product-billing-details-section">
       <h3>Latest invoice</h3>
-      <ProductNotice error={resource.error || action.error}>{notice}</ProductNotice>
+      <ProductNotice error={resource.error || (stale ? action.error : null)} />
       {resource.loading && <ProductLoading label="Checking invoice status…" />}
       {(resource.error || action.error) && <div className="product-actions"><ProductButton styleType="secondary" onClick={() => { action.clearError(); resource.reload(); }}>Reload invoice status</ProductButton></div>}
       {draft && <>

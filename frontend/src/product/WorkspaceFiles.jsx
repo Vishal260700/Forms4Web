@@ -5,6 +5,7 @@ import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import { submissionInboxPath } from './form-submission-link';
+import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeBadge, UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './workspace-files.css';
@@ -28,9 +29,11 @@ function filePath(file) {
 
 function DownloadFile({ file, compact = false, initialFocus = false }) {
   const label = compact ? `Download ${file.name}` : undefined;
+  const toast = useToast();
   return (
     <a className={compact ? 'product-icon-button workspace-file-action' : 'product-button product-button-secondary'}
-      href={`/api${filePath(file)}/download`} download aria-label={label} title={label} data-initial-focus={initialFocus || undefined}>
+      href={`/api${filePath(file)}/download`} download aria-label={label} title={label} data-initial-focus={initialFocus || undefined}
+      onClick={() => toast.info(`Downloading ${file.name}…`)}>
       <Download size={17} aria-hidden="true" />{!compact && ' Download file'}
     </a>
   );
@@ -144,16 +147,19 @@ export function WorkspaceFileLink({ session, onSession }) {
   const navigate = useNavigate();
   const workspace = session.workspaces.find(item => item.id === params.get('workspace') && item.id !== session.workspace.id);
   const resource = useProductResource(workspace ? null : filePath({ id: fileId }), session.workspace.id);
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
 
   if (workspace) {
     return <section className="product-panel">
       <h2>Open {workspace.name}</h2>
       <p>This attachment belongs to a different workspace.</p>
-      <ProductNotice error={action.error} />
       <div className="product-actions">
         <ProductButton disabled={action.busy} onClick={() => {
-          void action.run(async () => onSession(await productApi('/workspace/switch', { method: 'POST', body: { id: workspace.id } })));
+          void action.run(async () => {
+            onSession(await productApi('/workspace/switch', { method: 'POST', body: { id: workspace.id } }));
+            toast.success(`Opened ${workspace.name}.`);
+          });
         }}>Open workspace</ProductButton>
         <ProductLink styleType="secondary" to="/app/files">File manager</ProductLink>
       </div>
@@ -179,7 +185,7 @@ function formFileLabel(file) {
   return file.preview === 'pdf' ? 'PDF document' : fileLabels[file.kind];
 }
 
-function DeleteFilesDialog({ files, busy, error, onClose, onDelete }) {
+function DeleteFilesDialog({ files, busy, onClose, onDelete }) {
   const multiple = files.length > 1;
   return (
     <WorkspaceDialog title={multiple ? `Delete ${files.length} files?` : 'Delete file?'}
@@ -187,7 +193,6 @@ function DeleteFilesDialog({ files, busy, error, onClose, onDelete }) {
       size="compact" danger onClose={onClose} busy={busy}>
       {close => (
         <>
-          <ProductNotice error={error} />
           <div className="product-actions">
             <ProductButton styleType="secondary" onClick={close} data-initial-focus disabled={busy}>Cancel</ProductButton>
             <ProductButton styleType="danger" onClick={onDelete} disabled={busy}>
@@ -265,8 +270,8 @@ export default function WorkspaceFiles({ session, onChanged }) {
   const [selected, setSelected] = useState(new Set());
   const [preview, setPreview] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null);
-  const [notice, setNotice] = useState('');
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
   const query = new URLSearchParams(Object.entries({ ...filters, limit: pageSize }).filter(([, value]) => value));
   const { data, loading, error, reload } = useProductResource(`/workspace/files?${query}`, workspace.id);
   const shownSummary = data ?? (summary?.workspaceId === workspace.id ? summary : null);
@@ -305,7 +310,6 @@ export default function WorkspaceFiles({ session, onChanged }) {
   function changeFilters(next) {
     rememberFilters({ ...filters, offset: 0, ...next });
     setSelected(new Set());
-    setNotice('');
   }
 
   function refreshFiles() {
@@ -314,12 +318,10 @@ export default function WorkspaceFiles({ session, onChanged }) {
       return;
     }
     setSelected(new Set());
-    setNotice('');
     reload();
   }
 
   function showDelete(files) {
-    action.clearError();
     setPendingDelete(files);
   }
 
@@ -331,7 +333,7 @@ export default function WorkspaceFiles({ session, onChanged }) {
         : await productApi('/workspace/files/delete', { method: 'POST', body: { ids } });
       setPendingDelete(null);
       setSelected(new Set());
-      setNotice(result.deleted === 1 ? 'File deleted.' : `${result.deleted} files deleted.`);
+      toast.success(result.deleted === 1 ? 'File deleted.' : `${result.deleted} files deleted.`);
       reload();
       onChanged?.();
     });
@@ -369,7 +371,7 @@ export default function WorkspaceFiles({ session, onChanged }) {
             { value: 'name', label: 'Name' }, { value: 'largest', label: 'Largest first' },
           ]} /></label>
         </div>
-        <ProductNotice error={error}>{notice}</ProductNotice>
+        <ProductNotice error={error} />
         {(loading || pageOutOfRange) && <ProductLoading label="Loading files…" />}
         {data && !pageOutOfRange && !data.files.length && (
           <ProductEmpty icon={File} heading={filtered ? 'No matching files' : 'No attachments yet'}
@@ -395,7 +397,7 @@ export default function WorkspaceFiles({ session, onChanged }) {
         )}
       </section>
       {preview && <FilePreview file={preview} files={data?.files} onSelect={setPreview} workspaceId={workspace.id} onClose={() => setPreview(null)} />}
-      {pendingDelete && <DeleteFilesDialog files={pendingDelete} busy={action.busy} error={action.error} onClose={() => setPendingDelete(null)} onDelete={remove} />}
+      {pendingDelete && <DeleteFilesDialog files={pendingDelete} busy={action.busy} onClose={() => setPendingDelete(null)} onDelete={remove} />}
     </>
   );
 }

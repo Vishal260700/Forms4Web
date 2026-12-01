@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ClipboardList, Globe2, Inbox, Layers3, Sparkles, UsersRound } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { productApi, useProductAction } from './api';
-import { ProductBrand, ProductButton, ProductLink, ProductNotice } from './components';
+import { ProductBrand, ProductButton, ProductLink } from './components';
+import { useToast } from './Toast';
 import './workspace-onboarding.css';
 
 const steps = ['welcome', 'workspace', 'role', 'goal', 'source', 'volume', 'team', 'plan', 'ready'];
@@ -67,7 +68,8 @@ function OnboardingLayout({ step, progress, icon, children }) {
 function InvitedWorkspaceOnboarding({ session, onSession }) {
   const { workspace, onboarding } = session;
   const navigate = useNavigate();
-  const { busy, error, run } = useProductAction();
+  const toast = useToast();
+  const { busy, run } = useProductAction(toast.error);
   const heading = useRef(null);
 
   useEffect(() => { heading.current?.focus(); }, []);
@@ -87,7 +89,6 @@ function InvitedWorkspaceOnboarding({ session, onSession }) {
     <p>{workspace.canManageForms
       ? 'You joined as a form editor. You can create forms, configure delivery, and review submissions.'
       : 'You joined with view-only access. You can browse forms, review submissions, and download attachments.'}</p>
-    <ProductNotice error={error} />
     <div className="onboarding-actions">
       <ProductButton disabled={busy} onClick={openWorkspace}>{busy ? 'Opening…' : 'Open workspace'}<ArrowRight size={16} aria-hidden="true" /></ProductButton>
     </div>
@@ -101,7 +102,8 @@ function PersonalWorkspaceOnboarding({ session, onSession }) {
   const questionsStep = questions[step];
   const canChoosePlan = session.workspace.plan === 'free';
   const navigate = useNavigate();
-  const action = useProductAction();
+  const toast = useToast();
+  const action = useProductAction(toast.error);
   const heading = useRef(null);
   const [name, setName] = useState(draft.name ?? 'Personal workspace');
   const [choice, setChoice] = useState(draft[step] ?? '');
@@ -118,6 +120,7 @@ function PersonalWorkspaceOnboarding({ session, onSession }) {
         body: { revision: draft.revision, step: next, ...fields },
       });
       onSession(data);
+      if (fields.complete) toast.success('Workspace setup complete.');
       if (fields.complete && canChoosePlan && draft.plan && draft.plan !== 'free') {
         navigate('/app/billing');
       }
@@ -157,7 +160,6 @@ function PersonalWorkspaceOnboarding({ session, onSession }) {
             ))}
           </fieldset>
         )}
-        <ProductNotice error={action.error} />
         <div className="onboarding-actions">
           {index > 0 && <ProductButton disabled={action.busy} onClick={() => changeStep(steps[index - 1])} styleType="secondary"><ArrowLeft size={16} /> Back</ProductButton>}
           {questionsStep && <ProductButton disabled={action.busy} onClick={() => changeStep(steps[index + 1])} styleType="secondary">Skip</ProductButton>}
