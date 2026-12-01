@@ -28,6 +28,7 @@ async function checkoutTest(t) {
     customers: { create: async ({ metadata }) => ({ id: "cus_" + metadata.workspaceId }) },
     prices: { retrieve: async id => {
       priceReads.push(id);
+      if (overrides.priceErrors?.[id]) throw overrides.priceErrors[id];
       const year = id.endsWith("_year");
       const amount = id.includes("_seat_") ? 35000 : id.includes("_business_") ? 179900 : 69900;
       return {
@@ -151,6 +152,25 @@ test("checkout previews configured recurring prices and validates the amount and
     quote: { subtotal: 139900, currency: "inr" },
   });
   assert.equal(priceReads.length, beforeRecovery);
+});
+
+test("a missing add-on price keeps other checkout prices available", async t => {
+  const { call, signIn, overrides, creates } = await checkoutTest(t);
+  const owner = await signIn("checkout-missing-addon@example.test");
+  overrides.priceErrors = { price_seat_month: { code: "resource_missing", statusCode: 404 } };
+
+  const catalog = await call("/billing/checkout/prices?workspace=" + owner.workspace, { cookie: owner.cookie });
+  assert.equal(catalog.status, 200);
+  assert.deepEqual(catalog.body.prices.pro.month, { amount: 69900, currency: "inr" });
+  assert.equal(catalog.body.prices.seats.month, undefined);
+  assert.deepEqual(catalog.body.prices.seats.year, { amount: 350000, currency: "inr" });
+
+  const selection = { plan: "pro", interval: "month", workspace: owner.workspace };
+  const checkout = body => call("/billing/checkout", { cookie: owner.cookie, body: { ...selection, ...body } });
+  assert.equal((await checkout({ capacityPacks: { seats: 1 }, expectedPrice: { subtotal: 104900, currency: "inr" } })).status, 409);
+  assert.deepEqual(creates, []);
+  assert.equal((await checkout({ expectedPrice: { subtotal: 69900, currency: "inr" } })).status, 200);
+  assert.deepEqual(creates[0].line_items, [{ price: "price_pro_month", quantity: 1 }]);
 });
 
 test("owners can continue or discard a pending checkout and select a different plan", async t => {

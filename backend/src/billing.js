@@ -105,7 +105,14 @@ export function createBilling(config, store, auth, providerClient, findAgreement
   }
 
   function readCheckoutPrice(priceId, interval) {
-    return provider(async () => checkoutPrice(await stripe.prices.retrieve(priceId), priceId, interval));
+    return provider(async () => {
+      try {
+        return checkoutPrice(await stripe.prices.retrieve(priceId), priceId, interval);
+      } catch (error) {
+        if (error?.code === "resource_missing" && error?.statusCode === 404) return null;
+        throw error;
+      }
+    });
   }
 
   async function readPriceCatalog() {

@@ -102,7 +102,7 @@ function CurrentSubscription({ subscription, workspacePlan, loading, children })
   </>;
 }
 
-function AddonRows({ interval, rates, checkoutPrices, children, target }) {
+function AddonRows({ interval, rates, unavailablePrices, children, target }) {
   const targetedRow = useRef(null);
   useEffect(() => {
     const row = targetedRow.current;
@@ -130,7 +130,7 @@ function AddonRows({ interval, rates, checkoutPrices, children, target }) {
               <p>{allowance}</p>
               {rate
                 ? <p className="product-billing-addon-price">{formatBillingAmount(rate.amount, rate.currency)} per {interval}</p>
-                : checkoutPrices?.has(sku) && <p className="product-billing-addon-price">Price unavailable</p>}
+                : unavailablePrices?.has(sku) && <p className="product-billing-addon-price">Price unavailable</p>}
             </div>
             {children(addon)}
           </li>
@@ -156,8 +156,10 @@ function CheckoutAddonSummary({ selected, interval, prices, busy, onEdit }) {
   </section>;
 }
 
-function CheckoutAddonsDialog({ canManage, canEdit, interval, onInterval, prices, rates, whiteLabel, onWhiteLabel, capacity, onCapacity, enabled, invalidCapacity, onClose, onContinue, target, returnToPlans }) {
+function CheckoutAddonsDialog({ canManage, canPay, canEdit, interval, onInterval, prices, rates, whiteLabel, onWhiteLabel, capacity, onCapacity, enabled, invalidCapacity, onClose, onContinue, target, returnToPlans }) {
   const { loading, error, reload } = prices;
+  const unavailablePrices = prices.data && new Set(addons.filter(({ sku }) => !rates[sku]).map(({ sku }) => sku));
+  const selectedWithoutPrice = prices.data && [...enabled].some(sku => !rates[sku] && (sku === 'whiteLabel' ? whiteLabel : Number(capacity[sku]) > 0));
 
   return (
     <WorkspaceDialog title="Subscription add-ons" description="Add capacity or remove email branding with a Pro or Agency subscription." onClose={onClose}>
@@ -167,17 +169,22 @@ function CheckoutAddonsDialog({ canManage, canEdit, interval, onInterval, prices
           {loading && <ProductLoading label="Loading add-on prices…" />}
           <ProductNotice error={error} />
           {error && <ProductButton styleType="secondary" onClick={reload}>Retry prices</ProductButton>}
-          <AddonRows interval={interval} rates={rates} checkoutPrices={loading ? undefined : enabled} target={target}>
+          <AddonRows interval={interval} rates={rates} unavailablePrices={unavailablePrices} target={target}>
             {({ sku, label }) => canEdit && enabled.has(sku) && (sku === 'whiteLabel'
-              ? <input type="checkbox" aria-label={label} checked={whiteLabel} onChange={event => onWhiteLabel(event.target.checked)} />
-              : <label><input type="number" min="0" step="1" aria-label={label} value={capacity[sku] ?? ''} placeholder="0"
-                  onChange={event => onCapacity({ ...capacity, [sku]: event.target.value })} /></label>)}
+              ? <input type="checkbox" aria-label={label} checked={whiteLabel} disabled={!rates[sku] && !whiteLabel}
+                  onChange={event => onWhiteLabel(event.target.checked)} />
+              : <input type="number" min="0" step="1" aria-label={label} value={capacity[sku] ?? ''} placeholder="0"
+                  disabled={!rates[sku] && !capacity[sku]} onChange={event => onCapacity({ ...capacity, [sku]: event.target.value })} />)}
           </AddonRows>
           {!canManage && <p className="product-inline-note">The workspace owner manages add-ons.</p>}
+          {canManage && !canEdit && <p className="product-inline-note" role="status">{canPay
+            ? 'Online checkout for add-ons is currently unavailable.' : 'Online billing is currently unavailable.'}</p>}
+          {selectedWithoutPrice && <p className="product-inline-note" role="status">Clear add-ons without a price or choose a different billing cycle.</p>}
           {invalidCapacity && <p className="product-inline-note" role="status">Enter a whole number of packs or seats, starting at zero.</p>}
           <div className="product-actions product-billing-addon-actions">
-            {!returnToPlans && <ProductButton styleType="secondary" onClick={close}>{canEdit ? 'Keep selections' : 'Close'}</ProductButton>}
-            {canEdit && <ProductButton disabled={invalidCapacity} onClick={onContinue}>{returnToPlans ? 'Back to plans' : 'Choose a plan'}</ProductButton>}
+            {canManage && !canEdit && <UserJotButton styleType="secondary" target={{ to: 'messages', compose: { text: 'I have a question about subscription add-ons.' } }} onBeforeOpen={close}>Contact support</UserJotButton>}
+            {!returnToPlans && <ProductButton styleType={canEdit ? 'secondary' : 'text'} onClick={close}>{canEdit ? 'Keep selections' : 'Close'}</ProductButton>}
+            {canEdit && <ProductButton disabled={loading || selectedWithoutPrice || invalidCapacity} onClick={onContinue}>{returnToPlans ? 'Back to plans' : 'Choose a plan'}</ProductButton>}
           </div>
         </>
       )}
@@ -230,7 +237,9 @@ function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpda
   const invoiceUrl = outcome?.invoiceUrl ?? resource.data?.invoiceUrl;
   const pendingPayment = outcome?.status === 'pending' || resource.data?.state === 'pending';
   const unavailable = !canPay || resource.data?.state === 'unavailable';
-  const providerIssue = unavailable || resource.error || error?.status === 502;
+  const noEditableAddons = resource.data?.state === 'ready' && !Object.values(available).some(item => item.canIncrease || item.quantity);
+  const unavailablePrices = new Set(addons.filter(({ sku }) => !rates[sku]).map(({ sku }) => sku));
+  const providerIssue = unavailable || noEditableAddons || resource.error || error?.status === 502;
 
   function review() {
     setOutcome(null);
@@ -271,9 +280,10 @@ function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpda
           {!canManage && <p className="product-inline-note">The workspace owner manages add-ons.</p>}
           {resource.loading && <ProductLoading label="Checking your subscription…" />}
           {canManage && unavailable && <p className="product-inline-note">{resource.data?.reason || 'Billing is unavailable for this workspace.'}</p>}
+          {noEditableAddons && <p className="product-inline-note" role="status">Add-on prices are currently unavailable for this subscription.</p>}
           {pendingPayment && <p className="product-inline-note" role="status">Stripe is waiting for payment. Access stays on your existing add-ons until Stripe applies the change.</p>}
           {!quote && !pendingPayment && resource.data?.state === 'ready' && (
-            <AddonRows interval={resource.data.interval} rates={rates} target={target}>
+            <AddonRows interval={resource.data.interval} rates={rates} unavailablePrices={unavailablePrices} target={target}>
               {({ sku, label }) => {
                 const item = available[sku];
                 const quantity = draft[sku] ?? item?.quantity;
@@ -655,7 +665,7 @@ export default function BillingPage({ session, onRefresh }) {
         ? <SubscriptionAddonsDialog canPay={canPay} canManage={canManage} onClose={closeAddons} target={addOnTarget}
             onPortal={openPortal}
             onUpdate={refreshBilling} />
-        : <CheckoutAddonsDialog canManage={canManage} canEdit={canSetCheckoutAddons} interval={interval} onInterval={setBillingCycle}
+        : <CheckoutAddonsDialog canManage={canManage} canPay={canPay} canEdit={canSetCheckoutAddons} interval={interval} onInterval={setBillingCycle}
             prices={checkoutPrices} rates={addonRates} whiteLabel={whiteLabel} onWhiteLabel={setWhiteLabel}
             capacity={capacity} onCapacity={setCapacity} enabled={addonsEnabled} invalidCapacity={invalidCapacity}
             onClose={closeAddons} onContinue={continueToPlans} target={addOnTarget} returnToPlans={wantsUpgrade && canSetCheckoutAddons} />)}
