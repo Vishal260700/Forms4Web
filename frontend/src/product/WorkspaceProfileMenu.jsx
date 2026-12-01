@@ -1,4 +1,4 @@
-import { BookOpen, ChevronDown, ChevronUp, CircleHelp, CreditCard, KeyRound, LogOut, Mail, Moon, Sun, UserRound, UsersRound } from 'lucide-react';
+import { ChevronDown, ChevronUp, CircleHelp, CreditCard, KeyRound, LogOut, Mail, Moon, Sun, UserRound, UsersRound } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
@@ -92,7 +92,7 @@ export default function WorkspaceProfileMenu({ user, owner, collapsed, theme, on
             <nav className="workspace-form-links" aria-label="Product help">
               {helpActions.map(([label, target]) => <button key={label} type="button" className="product-nav-link workspace-profile-action"
                 disabled={support.busy} onClick={() => { navigate(); void support.open(target); }}>{label}</button>)}
-              <ProviderLink className="product-nav-link" to="/docs" onClick={navigate}><BookOpen size={16} aria-hidden="true" />Documentation</ProviderLink>
+              <ProviderLink className="product-nav-link" to="/docs" onClick={navigate}>Documentation</ProviderLink>
               <ProviderLink className="product-nav-link" to="/status" onClick={navigate}>Service status</ProviderLink>
             </nav>
           </details>

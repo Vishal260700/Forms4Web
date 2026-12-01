@@ -132,7 +132,6 @@
 }
 .product-workspace-picker { display: grid; gap: .35rem; }
 .product-workspace-label { padding-inline: .15rem; color: var(--product-muted); font-size: .82rem; font-weight: 750; }
-.product-workspace-picker select { text-overflow: ellipsis; }
 .product-nav { display: grid; gap: .3rem; }
 .product-nav-link {
   display: flex;
@@ -265,7 +264,8 @@
 .product-pill[data-state="good"] { border-color: var(--product-good-border); background: var(--product-good-surface); color: var(--product-good-ink); }
 .product-pill[data-state="bad"] { border-color: var(--product-danger-border); background: var(--product-danger-surface); color: var(--product-danger-ink); }
 
-.product-workspace-picker select, .product-fields :is(input:not([type="checkbox"]), textarea, select), .product-search {
+.product-fields :is(input:not([type="checkbox"], [type="radio"], [type="hidden"], [aria-hidden="true"]), textarea),
+:where(.product-billing-addon) input[type="number"], .product-search {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -279,20 +279,11 @@
   font-size: 1rem;
 }
 .product-fields :is(input, textarea)::placeholder, .product-search input::placeholder { color: light-dark(#756885, #ac9eb9); opacity: 1; }
-.product-fields select, .product-workspace-picker select {
-  padding-inline-end: 1.72rem;
-  appearance: none;
-  background-image: linear-gradient(45deg, transparent 48%, light-dark(#5f4a72, #bdacce) 52%), linear-gradient(135deg, light-dark(#5f4a72, #bdacce) 48%, transparent 52%);
-  background-position: calc(100% - 1rem) 53%, calc(100% - .75rem) 53%;
-  background-repeat: no-repeat;
-  background-size: .25rem .25rem;
-}
 .product-fields :where(textarea) { resize: vertical; }
 .product-fields { display: grid; gap: .91rem; margin-top: 1rem; }
 .product-fields label { display: grid; gap: .33rem; color: var(--product-ink); font-size: .92rem; font-weight: 750; }
 .product-field-hint { color: var(--product-muted); font-size: .84rem; font-weight: 400; }
 .product-fields label.product-checkbox { display: flex; min-height: 44px; align-items: center; gap: .55rem; }
-.product-checkbox input { width: 1rem; aspect-ratio: 1; margin: 0; accent-color: var(--product-accent); }
 .product-attachment-option { display: flex; min-height: 43px; align-items: center; gap: .5rem; margin-top: .4rem; color: var(--product-ink); font-size: .92rem; font-weight: 700; }
 .product-webhook-secret { padding: .65rem .72rem; border: 1px solid var(--product-border); border-radius: .65rem; }
 .product-webhook-secret summary { cursor: pointer; font-weight: 750; }

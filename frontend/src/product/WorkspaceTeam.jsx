@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Copy, Ellipsis, Pencil, Plus, RefreshCw, Search, Trash2, UserCheck, UserMinus } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -21,10 +22,9 @@ function accessLabel(access) {
 
 function TeamAccessField({ defaultValue = 'view', editorAvailable = true }) {
   return <label>Workspace access
-    <select name="access" defaultValue={defaultValue} required>
-      <option value="view">View only</option>
-      <option value="edit" disabled={!editorAvailable}>Form editor</option>
-    </select>
+    <SelectField name="access" defaultValue={defaultValue} required options={[
+      { value: 'view', label: 'View only' }, { value: 'edit', label: 'Form editor', disabled: !editorAvailable },
+    ]} />
     <span className="product-field-hint">Form editors can create and organize forms, configure delivery, and moderate submissions. Owners manage team access and billing.</span>
   </label>;
 }

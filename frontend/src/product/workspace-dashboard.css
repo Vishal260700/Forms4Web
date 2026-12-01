@@ -15,7 +15,7 @@
 .workspace-dashboard-links a:hover { background: var(--product-hover); }
 .workspace-dashboard-links a svg { color: var(--product-accent); }
 .workspace-chart-range { display: grid; gap: .25rem; color: var(--product-muted); font-size: .78rem; font-weight: 750; }
-.workspace-chart-range select { max-width: 100%; min-height: 2.45rem; padding: .4rem .65rem; border: 1px solid var(--product-border); border-radius: .58rem; background: var(--product-surface); color: var(--product-ink); font: inherit; }
+.workspace-chart-range .app-select-trigger { --select-height: 2.45rem; --select-padding: .4rem .65rem; --select-background: var(--product-surface); }
 .workspace-chart-readout { display: flex; align-items: baseline; flex-wrap: wrap; gap: .2rem 1rem; margin-block: .95rem .25rem; font-size: .83rem; }
 .workspace-chart-legend { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin: 0; color: var(--product-muted); }
 .workspace-chart-legend div { display: flex; align-items: center; gap: .38rem; }

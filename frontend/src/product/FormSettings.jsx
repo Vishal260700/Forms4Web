@@ -1,6 +1,7 @@
 import { ChevronDown, Globe, KeyRound, Reply, Settings2, ShieldCheck, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductLoading, ProductNotice } from './components';
 import FormNotifications from './FormNotifications';
@@ -166,19 +167,18 @@ function FormSecurity({ form, session, onForm }) {
   return <SettingsSection section="security" icon={ShieldCheck} color="mint" description="Protect the public endpoint with spam checks, challenges, and trusted origins.">
     <ProductNotice error={error}>{notice}</ProductNotice>
     <form className="product-fields" onSubmit={submit}>
-      <label>CAPTCHA provider<select value={captchaChoice} onChange={event => {
-        const choice = event.target.value;
+      <label>CAPTCHA provider<SelectField value={captchaChoice} onValueChange={choice => {
         setCaptchaChoice(choice);
         setSiteKey(choice === currentChoice && !form.captchaManaged ? form.captchaSiteKey || '' : '');
         setSecret('');
-      }}>
-        <option value="none">Off</option>
-        {showManaged && <option value={managedChoice}>Managed hCaptcha{!managedAvailable && ' (current)'}</option>}
-        {legacyCaptcha && <option value={form.captchaProvider}>{captchaWidgets[form.captchaProvider].title} (current)</option>}
-        {captchaProviders.map(provider => <option key={provider} value={provider}>
-          {provider === 'hcaptcha' && showManaged ? 'hCaptcha with your own keys' : captchaWidgets[provider].title}
-        </option>)}
-      </select></label>
+      }} options={[
+        { value: 'none', label: 'Off' },
+        ...(showManaged ? [{ value: managedChoice, label: managedAvailable ? 'Managed hCaptcha' : 'Managed hCaptcha (current)' }] : []),
+        ...(legacyCaptcha ? [{ value: form.captchaProvider, label: `${captchaWidgets[form.captchaProvider].title} (current)` }] : []),
+        ...captchaProviders.map(provider => ({
+          value: provider, label: provider === 'hcaptcha' && showManaged ? 'hCaptcha with your own keys' : captchaWidgets[provider].title,
+        })),
+      ]} /></label>
       {captchaManaged && <p className="product-field-hint">{managedAvailable
         ? 'Forms4Web provides the keys. Copy the updated example from Form setup to add the challenge to your site.'
         : 'Managed hCaptcha is unavailable for this form. Choose your own keys to restore verification.'}</p>}
@@ -201,7 +201,8 @@ function FormSecurity({ form, session, onForm }) {
       <div className="form-settings-divider">
         <label className="form-settings-switch"><span>Advanced spam filter<span className="product-field-hint">Send likely spam to the form’s spam folder before email and integration delivery.</span></span><input type="checkbox" role="switch" checked={filter} onChange={event => setFilter(event.target.checked)} /></label>
       </div>
-      {filter && <label>Spam protection level<select name="spamProtectionLevel" defaultValue={form.spamProtectionLevel || 'basic'}><option value="basic">Basic</option><option value="strict">Strict</option></select>
+      {filter && <label>Spam protection level<SelectField name="spamProtectionLevel" defaultValue={form.spamProtectionLevel || 'basic'}
+        options={[{ value: 'basic', label: 'Basic' }, { value: 'strict', label: 'Strict' }]} />
         <span className="product-field-hint">Strict filtering catches more unsolicited traffic and can flag some legitimate submissions.</span>
       </label>}
       <div className="form-settings-divider">
@@ -355,11 +356,9 @@ function FormAdvanced({ form, session, onForm, onChanged }) {
       <label className="form-settings-switch"><span>Email grouping<span className="product-field-hint">Turn off to give each notification a unique subject so email clients can keep messages apart.</span></span><input name="emailGrouping" type="checkbox" role="switch" defaultChecked={form.emailGrouping !== false} /></label>
       <div className="form-settings-divider">
         {canChangeIntro ? <div className="product-fields">
-          <label>Email introduction<select name="notificationIntroMode" value={introMode} onChange={event => setIntroMode(event.target.value)} disabled={busy}>
-            <option value="default">Use standard text</option>
-            <option value="custom">Customize text</option>
-            <option value="hidden">Hide introduction</option>
-          </select></label>
+          <label>Email introduction<SelectField name="notificationIntroMode" value={introMode} onValueChange={setIntroMode} disabled={busy} options={[
+            { value: 'default', label: 'Use standard text' }, { value: 'custom', label: 'Customize text' }, { value: 'hidden', label: 'Hide introduction' },
+          ]} /></label>
           {introMode === 'default' && <p className="product-field-hint">The submitted form details are below.</p>}
           <div hidden={!showCustomIntro}>
             <FieldTemplateInput label="Custom introduction" name="notificationIntro" rows={3} maxLength={1500} defaultValue={form.notificationIntro}
@@ -371,13 +370,14 @@ function FormAdvanced({ form, session, onForm, onChanged }) {
         </div>}
       </div>
       <div className="product-fields form-settings-divider">
-        <label>Submission storage retention<select name="retentionDays" value={retention} onChange={event => setRetention(event.target.value)} disabled={busy}>
-          <option value="">Match plan history ({historyDays} days)</option>
-          {choices.map(days => <option value={days} key={days}>{retentionPresets.get(days) ?? `${days} days`}</option>)}
-          {(canRetainIndefinitely || savedRetention === 'forever') && <option value="forever" disabled={!canRetainIndefinitely}>
-            {canRetainIndefinitely ? 'Keep indefinitely' : 'Keep indefinitely (saved, requires Pro or Agency)'}
-          </option>}
-        </select><span className="product-field-hint">Choose how long to store submissions. After saving a new policy, review whether to apply it to existing entries.</span></label>
+        <label>Submission storage retention<SelectField name="retentionDays" value={retention} onValueChange={setRetention} disabled={busy} options={[
+          { value: '', label: `Match plan history (${historyDays} days)` },
+          ...choices.map(days => ({ value: String(days), label: retentionPresets.get(days) ?? `${days} days` })),
+          ...((canRetainIndefinitely || savedRetention === 'forever') ? [{
+            value: 'forever', disabled: !canRetainIndefinitely,
+            label: canRetainIndefinitely ? 'Keep indefinitely' : 'Keep indefinitely (saved, requires Pro or Agency)',
+          }] : []),
+        ]} /><span className="product-field-hint">Choose how long to store submissions. After saving a new policy, review whether to apply it to existing entries.</span></label>
         {!canRetainIndefinitely && <div className="form-settings-locked">
           <p className="product-field-hint">{retention === 'forever'
             ? `New submissions are kept for ${historyDays} days while indefinite storage is unavailable.`

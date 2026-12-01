@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpRight, Columns3, Copy, Download
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductEmpty, ProductLink, ProductLoading, ProductNotice, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -830,13 +831,10 @@ export default function FormInbox({ form, session, onChanged }) {
               <label className="product-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search submissions"
                 value={draft} maxLength={120} onFocus={loadFields} onChange={event => setSearch({ folder, draft: event.target.value, term, field: searchField, offset })} placeholder="Search this folder" /></label>
               <label className="inbox-search-scope"><span>Search in</span>
-                <select value={searchField} onFocus={loadFields} onChange={event => {
-                  setSearch({ folder, draft, term, field: event.target.value, offset: 0 });
+                <SelectField value={searchField} onFocus={loadFields} onValueChange={field => {
+                  setSearch({ folder, draft, term, field, offset: 0 });
                   if (term) updateFilters({});
-                }}>
-                  <option value="">All fields</option>
-                  {searchFields.map(field => <option key={field} value={field}>{field}</option>)}
-                </select>
+                }} options={[{ value: '', label: 'All fields' }, ...searchFields.map(field => ({ value: field, label: field }))]} />
               </label>
               <ProductButton type="submit" styleType="secondary" disabled={!draft.trim() && !term}>Search</ProductButton>
               {term && <ProductButton styleType="text" onClick={() => applySearch('', '')}>Clear search</ProductButton>}
@@ -861,21 +859,16 @@ export default function FormInbox({ form, session, onChanged }) {
         </div>
         <div className="inbox-sort-filters" role="group" aria-label="Submission filters">
           <label><span>Sort</span>
-            <select value={sort} onChange={event => updateFilters({ sort: event.target.value === 'oldest' ? 'oldest' : '' })}>
-              <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
-            </select>
+            <SelectField value={sort} onValueChange={value => updateFilters({ sort: value === 'oldest' ? 'oldest' : '' })}
+              options={[{ value: 'newest', label: 'Newest first' }, { value: 'oldest', label: 'Oldest first' }]} />
           </label>
           <label><span>{folder === 'spam' ? 'When flagged' : 'When submitted'}</span>
-            <select value={daysFilter} onChange={event => updateFilters({ days: event.target.value })}>
-              <option value="">Any time</option>
-              {historyOptions.map(days => <option key={days} value={days}>Last {days} days</option>)}
-            </select>
+            <SelectField value={daysFilter} onValueChange={days => updateFilters({ days })}
+              options={[{ value: '', label: 'Any time' }, ...historyOptions.map(days => ({ value: days, label: `Last ${days} days` }))]} />
           </label>
           <label><span>Delivery status</span>
-            <select value={delivery} onChange={event => updateFilters({ delivery: event.target.value })}>
-              <option value="">Any status</option>
-              {deliveryOptions.map(status => <option key={status} value={status}>{deliveryLabels[status]}</option>)}
-            </select>
+            <SelectField value={delivery} onValueChange={delivery => updateFilters({ delivery })}
+              options={[{ value: '', label: 'Any status' }, ...deliveryOptions.map(status => ({ value: status, label: deliveryLabels[status] }))]} />
           </label>
           {filtered && <ProductButton styleType="text" onClick={() => updateFilters({ days: '', delivery: '' })}>Clear filters</ProductButton>}
         </div>

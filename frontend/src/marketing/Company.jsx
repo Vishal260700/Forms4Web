@@ -5,6 +5,7 @@ import { policies } from '../content/policies.js';
 import { statusPageUrl, xProfile } from '../content/public-brand.js';
 import { userJotPortal } from '../userjot.js';
 import ProviderLink from '../ProviderLink.jsx';
+import SelectField from '../SelectField.jsx';
 import { PageIntro } from './Catalog.jsx';
 import { Faq } from './Home.jsx';
 import { usePageTitle } from './PublicLayout.jsx';
@@ -87,18 +88,19 @@ export function CompanyForm({ type }) {
     }
   }, [receipt, topic]);
 
-  function changeTopic(event) {
+  function changeTopic(topic) {
     const next = new URLSearchParams(params);
-    if (event.target.value === 'contact') next.delete('type');
-    else next.set('type', event.target.value);
+    if (topic === 'contact') next.delete('type');
+    else next.set('type', topic);
     setParams(next, { replace: true });
     setError('');
     setReceipt(null);
   }
 
-  const topicPicker = type === 'contact' && <label>Topic<select name="topic" value={topic} onChange={changeTopic}>
-    <option value="contact">General question</option><option value="support">Support</option><option value="privacy">Privacy request</option><option value="starter">Starter application</option>
-  </select></label>;
+  const topicPicker = type === 'contact' && <label>Topic<SelectField name="topic" value={topic} onValueChange={changeTopic} options={[
+    { value: 'contact', label: 'General question' }, { value: 'support', label: 'Support' },
+    { value: 'privacy', label: 'Privacy request' }, { value: 'starter', label: 'Starter application' },
+  ]} /></label>;
 
   async function submit(event) {
     event.preventDefault();

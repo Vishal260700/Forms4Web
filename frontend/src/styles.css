@@ -1,3 +1,5 @@
+@import './form-controls.css';
+
 @font-face {
   font-family: 'Bricolage Grotesque';
   src: url('/fonts/bricolage-grotesque.woff2') format('woff2');
@@ -180,7 +182,8 @@ img { display: block; max-width: 100%; }
 .feature-card h3 { margin-top: 15px; }
 .feature-card p { margin-top: 9px; color: var(--muted); }
 .demo-form label, .site-form label { display: grid; min-width: 0; gap: 5px; font-size: .93rem; font-weight: 700; }
-.demo-form :is(input, textarea), .site-form :is(input, textarea, select), .catalog-filter input { min-width: 0; width: 100%; padding: 9px 11px; border: 1px solid #cfc0db; border-radius: 8px; background: #faf6fc; font-size: 1rem; line-height: 1.45; }
+.demo-form :is(input, textarea), .site-form :is(input:not([type="checkbox"], [aria-hidden="true"]), textarea), .catalog-filter input { min-width: 0; width: 100%; padding: 9px 11px; border: 1px solid #cfc0db; border-radius: 8px; background: #faf6fc; font-size: 1rem; line-height: 1.45; }
+.site-form .app-select-trigger { --select-background: #faf6fc; --select-padding: 9px 11px; font-size: 1rem; }
 .demo-form :is(input, textarea) { background: white; }
 .demo-form textarea, .site-form textarea { resize: vertical; }
 .hosting-band { border-bottom: 1px solid var(--border); background: var(--surface); }

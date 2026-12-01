@@ -1,6 +1,7 @@
 import { ArrowUpRight, Blocks, BookOpen, Cable, FileSpreadsheet, Hash, MessagesSquare, Send, Webhook } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductCopy, ProductLoading, ProductNotice } from './components';
 import GooglePickerSettings from './GooglePickerSettings';
@@ -117,10 +118,9 @@ function IntegrationEditor({ integration, destination, customHeaders, onSave, on
     </>}
     {integration.id === 'telegram' && !destination?.managed && <label>Telegram chat ID<input name="chatId" maxLength={32} required defaultValue={destination?.chatId || ''} /></label>}
     {integration.id === 'json' && <label>Payload format
-      <select name="payloadFormat" defaultValue={destination?.payloadFormat ?? 'event'}>
-        <option value="event">Event details</option>
-        <option value="fields">Form fields</option>
-      </select>
+      <SelectField name="payloadFormat" defaultValue={destination?.payloadFormat ?? 'event'} options={[
+        { value: 'event', label: 'Event details' }, { value: 'fields', label: 'Form fields' },
+      ]} />
       <span className="product-field-hint">Choose Form fields to map named fields directly in tools like Zapier, Make, and n8n.</span>
     </label>}
     {canConfigureHeaders && <fieldset className="form-webhook-headers">

@@ -1,13 +1,13 @@
 import { Activity, Mail } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductBrand, ProductButton, ProductDateProvider, ProductLoading, ProductNotice } from './components';
 import FormWorkspace from './FormWorkspace';
 import FormsLibrary, { LegacyCreateForm } from './FormsLibrary';
 import WorkspaceApiKeys from './WorkspaceApiKeys';
-import { ProfilePage, WorkspaceAccountNavigation } from './WorkspaceAccount';
+import { ProfilePage } from './WorkspaceAccount';
 import { LinkedEmailsPage } from './WorkspaceLinkedEmails';
 import WorkspaceDashboard from './WorkspaceDashboard';
 import WorkspaceFiles, { WorkspaceFileLink } from './WorkspaceFiles';
@@ -225,11 +225,9 @@ export default function ProductApp() {
           <Route path="account/api-keys" element={<Navigate to="/app/api-keys" replace />} />
           <Route path="account/security" element={<Navigate to="/app/account/profile#security" replace />} />
           <Route path="account/preferences" element={<Navigate to="/app/account/profile#preferences" replace />} />
-          <Route element={<WorkspaceAccountNavigation session={session}><Outlet /></WorkspaceAccountNavigation>}>
-            <Route path="account/emails" element={<LinkedEmailsPage session={session} />} />
-            <Route path="account/profile" element={<ProfilePage session={session} onSession={updateSession} />} />
-            <Route path="api-keys" element={session.workspace.role === 'owner' ? <WorkspaceApiKeys session={session} /> : <Navigate to="/app" replace />} />
-          </Route>
+          <Route path="account/emails" element={<LinkedEmailsPage session={session} />} />
+          <Route path="account/profile" element={<ProfilePage session={session} onSession={updateSession} />} />
+          <Route path="api-keys" element={session.workspace.role === 'owner' ? <WorkspaceApiKeys session={session} /> : <Navigate to="/app" replace />} />
           <Route path="*" element={<Navigate to="/app" replace />} />
         </Routes>
       </WorkspaceShell>

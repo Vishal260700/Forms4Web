@@ -1,33 +1,14 @@
 import { Camera, ChevronDown, Mail, Shield, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { NavLink } from 'react-router-dom';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductNotice, ProductSectionHeader, profileInitials, useProductDate } from './components';
 import ProfileSection from './ProfileSection';
 import ProfileTimeZone, { timeZoneLabel } from './ProfileTimeZone';
-import ProfileSecurity from './ProfileSecurity';
+import ProfileSecurity, { ProfileDeleteAccount } from './ProfileSecurity';
 import WorkspaceDialog from './WorkspaceDialog';
 import './workspace-settings.css';
 
 const photoLimit = 10 * 1024 * 1024;
-const accountTabs = [
-  ['Profile', '/app/account/profile'],
-  ['Linked emails', '/app/account/emails'],
-  ['API keys', '/app/api-keys', true],
-];
-
-export function WorkspaceAccountNavigation({ session, children }) {
-  return (
-    <>
-      <nav className="product-tabs product-account-tabs" aria-label="Account settings">
-        {accountTabs.filter(([, , ownerOnly]) => !ownerOnly || session.workspace.role === 'owner').map(([label, to]) => (
-          <NavLink key={to} to={to} className="product-tab" end>{label}</NavLink>
-        ))}
-      </nav>
-      {children}
-    </>
-  );
-}
 
 function ChangeEmail({ currentEmail, onChanged, onClose }) {
   const [challenge, setChallenge] = useState(null);
@@ -166,6 +147,7 @@ function ProfilePhoto({ user, busy, onUpload, onRemove }) {
 
 export function ProfilePage({ session, onSession }) {
   const { user } = session;
+  const profileForm = useId();
   const [name, setName] = useState(user.name ?? '');
   const [timezone, setTimezone] = useState(user.timezone ?? '');
   const [choosingTimezone, setChoosingTimezone] = useState(false);
@@ -211,35 +193,40 @@ export function ProfilePage({ session, onSession }) {
   return (
     <>
       <ProductSectionHeader title="My account">Manage the profile you use to access Forms for Web.</ProductSectionHeader>
-      <section className="product-panel product-account-profile">
-        <div className="product-profile-heading">
-          <ProfilePhoto user={user} busy={busy} onUpload={updatePhoto} onRemove={() => updatePhoto()} />
-          <div>
-            <h2>Profile details</h2>
-            {user.createdAt && <p>Member since {productDate(user.createdAt)}</p>}
+      <div className="product-account-layout">
+        <section className="product-panel product-account-profile">
+          <div className="product-profile-heading">
+            <ProfilePhoto user={user} busy={busy} onUpload={updatePhoto} onRemove={() => updatePhoto()} />
+            <div>
+              <h2>Profile details</h2>
+              {user.createdAt && <p>Member since {productDate(user.createdAt)}</p>}
+            </div>
           </div>
-        </div>
-        <form className="product-fields" onSubmit={save}>
-          <label>Name<input name="name" maxLength={100} autoComplete="name" value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
-          <div className="product-profile-email">
-            <label>Sign-in email<input type="email" autoComplete="email" value={user.email} readOnly /></label>
-            {session.capabilities.changeSignInEmail !== false && <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy} onClick={() => setChangingEmail(true)}>Change email</ProductButton>}
+          <form id={profileForm} className="product-fields" onSubmit={save}>
+            <label>Name<input name="name" maxLength={100} autoComplete="name" value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+            <div className="product-profile-email">
+              <label>Sign-in email<input type="email" autoComplete="email" value={user.email} readOnly /></label>
+              {session.capabilities.changeSignInEmail !== false && <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy} onClick={() => setChangingEmail(true)}>Change email</ProductButton>}
+            </div>
+            <div className="profile-timezone">
+              <span>Time zone</span>
+              <ProductButton styleType="secondary" aria-label={`Time zone, ${timezoneLabel}`} aria-haspopup="dialog" disabled={busy}
+                onClick={() => setChoosingTimezone(true)}>{timezoneLabel}<ChevronDown size={17} aria-hidden="true" /></ProductButton>
+            </div>
+            <ProductNotice error={action.error}>{notice}</ProductNotice>
+          </form>
+          <div className="product-actions product-profile-actions">
+            <ProductButton type="submit" form={profileForm} disabled={busy || !changed}>Save profile</ProductButton>
+            <ProfileDeleteAccount user={user} disabled={busy} onSession={onSession} />
           </div>
-          <div className="profile-timezone">
-            <span>Time zone</span>
-            <ProductButton styleType="secondary" aria-label={`Time zone, ${timezoneLabel}`} aria-haspopup="dialog" disabled={busy}
-              onClick={() => setChoosingTimezone(true)}>{timezoneLabel}<ChevronDown size={17} aria-hidden="true" /></ProductButton>
-          </div>
-          <ProductNotice error={action.error}>{notice}</ProductNotice>
-          <div className="product-actions"><ProductButton type="submit" disabled={busy || !changed}>Save profile</ProductButton></div>
-        </form>
-      </section>
-      <ProfileSection id="preferences" title="Preferences" icon={SlidersHorizontal}>
-        <ProfilePreferences session={session} onSession={onSession} action={preferencesAction} busy={busy} />
-      </ProfileSection>
-      <ProfileSection id="security" title="Security" icon={Shield} lazy>
-        <ProfileSecurity session={session} onSession={onSession} />
-      </ProfileSection>
+        </section>
+        <ProfileSection id="preferences" title="Preferences" icon={SlidersHorizontal} initiallyOpen>
+          <ProfilePreferences session={session} onSession={onSession} action={preferencesAction} busy={busy} />
+        </ProfileSection>
+        <ProfileSection id="security" title="Security" icon={Shield} lazy>
+          <ProfileSecurity session={session} />
+        </ProfileSection>
+      </div>
       {choosingTimezone && <ProfileTimeZone current={timezone} onChoose={setTimezone} onClose={() => setChoosingTimezone(false)} />}
       {changingEmail && <ChangeEmail currentEmail={user.email} onClose={() => setChangingEmail(false)} onChanged={next => { onSession(next); setNotice('Sign-in email updated.'); }} />}
     </>

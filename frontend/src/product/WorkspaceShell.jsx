@@ -1,8 +1,9 @@
-import { Building2, ChevronDown, ClipboardList, FileText, FolderOpen, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sparkles, Star, X } from 'lucide-react';
+import { ArrowRight, Building2, ChevronDown, ClipboardList, FileText, FolderOpen, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sparkles, Star, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { planName } from '../content/plans.js';
 import ProviderLink from '../ProviderLink.jsx';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction } from './api';
 import { ProductBrand, ProductNotice } from './components';
 import WorkspaceProfileMenu from './WorkspaceProfileMenu';
@@ -51,16 +52,16 @@ function WorkspaceNavigation({ session, forms, collapsed = false, onNavigate, on
 
   return (
     <>
-      <label className="product-workspace-picker">
-        {collapsed ? <Building2 size={18} aria-hidden="true" /> : <span className="workspace-picker-heading">
+      <div className="product-workspace-picker">
+        {!collapsed && <span className="workspace-picker-heading">
           <span className="product-workspace-label">Workspace</span>
           <span className="workspace-plan-badge">{planName(workspace.plan)}</span>
         </span>}
-        <select aria-label="Active workspace" title={collapsed ? workspace.name : undefined}
-          disabled={busy} value={workspace.id} onChange={event => onSwitch(event.target.value, onNavigate)}>
-          {workspaces.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-        </select>
-      </label>
+        <SelectField aria-label="Active workspace" title={collapsed ? workspace.name : undefined}
+          icon={collapsed ? <Building2 size={18} aria-hidden="true" /> : undefined}
+          disabled={busy} value={workspace.id} onValueChange={id => onSwitch(id, onNavigate)}
+          options={workspaces.map(({ id, name }) => ({ value: id, label: name }))} />
+      </div>
       <div className="workspace-navigation-scroll">
         <nav aria-label="Workspace navigation" className="product-nav workspace-navigation">
           {navLink({ label: 'Dashboard', to: '/app', icon: LayoutDashboard })}
@@ -89,17 +90,23 @@ function WorkspaceNavigation({ session, forms, collapsed = false, onNavigate, on
           </details>}
         </nav>
         {!collapsed && <div className="workspace-navigation-bottom">
-          {owner && workspace.plan !== 'pro' && workspace.plan !== 'business' && (
-            <Link className="workspace-upgrade-link" to="/app/billing?upgrade=true" onClick={onNavigate}>
-              <Sparkles size={18} aria-hidden="true" />
-              <span><strong>Explore Pro</strong><small>More submissions and integrations</small></span>
-            </Link>
-          )}
           {typeof limit === 'number' && limit > 0 && (
             <Link className="workspace-sidebar-usage" to="/app/billing" onClick={onNavigate}>
               <span><strong>Monthly usage</strong><span>{used.toLocaleString()} / {limit.toLocaleString()}</span></span>
               <progress value={Math.min(used, limit)} max={limit} aria-label="Monthly submissions used" />
             </Link>
+          )}
+          {owner && workspace.plan !== 'pro' && workspace.plan !== 'business' && (
+            <section className="workspace-upgrade-card" aria-label="Forms4Web Pro">
+              <div className="workspace-upgrade-title">
+                <Sparkles size={16} aria-hidden="true" />
+                <strong>Forms4Web Pro</strong>
+              </div>
+              <p>More submissions, file uploads, and integrations.</p>
+              <Link className="workspace-upgrade-link" to="/app/billing?upgrade=true" onClick={onNavigate}>
+                Explore Pro <ArrowRight size={15} aria-hidden="true" />
+              </Link>
+            </section>
           )}
         </div>}
       </div>

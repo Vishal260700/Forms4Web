@@ -1,5 +1,6 @@
 import { KeyRound, Plus, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductCopy, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -65,9 +66,8 @@ function ApiKeyDialog({ forms, canCreate, onChanged, onClose }) {
         </div>
       ) : <form className="product-fields" onSubmit={create}>
         <label>Key name<input name="name" required maxLength={100} placeholder="Website reporting" data-initial-focus /></label>
-        <label>Form access<select name="formId" value={formId} onChange={event => { setFormId(event.target.value); setServerOnly(false); }}>
-          <option value="">All forms in this workspace</option>{forms.map((form) => <option key={form.id} value={form.id}>{form.name}</option>)}
-        </select></label>
+        <label>Form access<SelectField name="formId" value={formId} onValueChange={id => { setFormId(id); setServerOnly(false); }}
+          options={[{ value: '', label: 'All forms in this workspace' }, ...forms.map(({ id, name }) => ({ value: id, label: name }))]} /></label>
         <fieldset className="product-scope-options">
           <legend>Permissions</legend>
           {supportedScopes.map((scope) => <label className="product-checkbox" key={scope.id}>

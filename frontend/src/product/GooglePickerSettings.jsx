@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductLoading, ProductNotice } from './components';
 
@@ -120,10 +121,10 @@ export default function GooglePickerSettings({ form, resource, onDone }) {
       </div>
       {spreadsheet && <>
         <label>Destination tab
-          <select value={target} onChange={event => setTarget(event.target.value)} disabled={action.busy}>
-            <option value="new">Create a new tab</option>
-            {spreadsheet.tabs.map(tab => <option key={tab.sheetId} value={`sheet-${tab.sheetId}`}>{tab.title}{tab.current && ' (current)'}</option>)}
-          </select>
+          <SelectField value={target} onValueChange={setTarget} disabled={action.busy} options={[
+            { value: 'new', label: 'Create a new tab' },
+            ...spreadsheet.tabs.map(tab => ({ value: `sheet-${tab.sheetId}`, label: tab.current ? `${tab.title} (current)` : tab.title })),
+          ]} />
         </label>
         {target === 'new'
           ? <label>New tab name<input name="tabName" maxLength={90} required defaultValue="Form submissions" /></label>

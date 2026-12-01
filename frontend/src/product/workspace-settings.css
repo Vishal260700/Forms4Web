@@ -33,8 +33,21 @@
 .linked-emails-table .product-actions { justify-content: end; }
 .product-pill.linked-email-pending { background: var(--product-gold); color: var(--product-ink); }
 .linked-emails-dialog-actions { margin-block-start: .8rem; }
-.product-account-profile, .profile-disclosure { max-inline-size: 36rem; }
-.profile-disclosure + .profile-disclosure { margin-block-start: .65rem; }
+.product-account-layout {
+  display: grid;
+  grid-template: "profile preferences" auto "security preferences" 1fr / minmax(0, 1.3fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+  max-inline-size: 68rem;
+}
+.product-account-layout > .product-account-profile { grid-area: profile; margin-block-end: 0; }
+.product-account-layout > #preferences { grid-area: preferences; }
+.product-account-layout > #security { grid-area: security; }
+.product-profile-actions { justify-content: space-between; margin-block-start: .9rem; }
+.product-profile-actions .product-button-danger { margin-inline-start: auto; }
+@media (max-width: 1080px) {
+  .product-account-layout { grid-template: "profile" "preferences" "security" / minmax(0, 1fr); max-inline-size: 40rem; }
+}
 .profile-disclosure > summary {
   display: flex;
   min-height: 3.25rem;
@@ -54,8 +67,6 @@
 .profile-disclosure[open] > summary { margin-block-end: .75rem; }
 .profile-disclosure[open] > summary > svg:last-child { rotate: 180deg; }
 .product-account-profile input[readonly] { background: var(--product-canvas); color: var(--product-muted); }
-.product-account-tabs { width: max-content; max-width: 100%; overflow-x: auto; }
-.product-account-tabs .product-tab { flex: none; white-space: nowrap; }
 .product-profile-heading { display: flex; align-items: center; gap: .9rem; }
 .product-profile-heading p { margin-block-start: .25rem; font-size: .82rem; }
 .product-profile-photo { position: relative; flex: none; }
@@ -130,7 +141,6 @@
 .product-preference-list label { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: .85rem; border-block-start: 1px solid var(--product-border); }
 .product-preference-list label span { display: grid; gap: .25rem; }
 .product-preference-list small { color: var(--product-muted); font-size: .87rem; }
-.product-preference-list input { width: 1.25rem; height: 1.25rem; flex: none; accent-color: var(--product-accent); }
 .product-workspace-callout {
   display: flex;
   flex-wrap: wrap;

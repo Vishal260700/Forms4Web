@@ -40,31 +40,6 @@
   gap: 1rem;
 }
 .form-settings-switch .product-field-hint { display: block; margin-top: .2rem; }
-.form-settings-switch :where(input[type='checkbox']) {
-  appearance: none;
-  display: inline-grid;
-  align-items: center;
-  position: relative;
-  flex: 0 0 auto;
-  margin: 0;
-  width: 2.8rem;
-  height: 1.6rem;
-  border: 1.5px solid light-dark(#78688c, #8e76a5);
-  border-radius: 99rem;
-  background: var(--product-subtle);
-  cursor: pointer;
-}
-.form-settings-switch :where(input[type='checkbox'])::before {
-  content: '';
-  margin-inline: .18rem;
-  width: 1.05rem;
-  height: 1.05rem;
-  border: 1px solid light-dark(#78688c, #8e76a5);
-  border-radius: 50%;
-  background: light-dark(#fffdfb, #d9c7e6);
-}
-.form-settings-switch :where(input:checked) { background: light-dark(#d7b4f9, #7956a8); border-color: light-dark(#4f3673, #be9ce8); }
-.form-settings-switch :where(input:checked)::before { justify-self: end; border-color: light-dark(#4f3673, #be9ce8); }
 .form-template-field { display: grid; gap: .38rem; min-width: 0; }
 .form-template-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; color: var(--product-muted); font-size: .83rem; }
 .form-template-actions .product-button { min-height: 1.8rem; border-radius: .5rem; box-shadow: none; padding: .18rem .48rem; font-size: .79rem; }

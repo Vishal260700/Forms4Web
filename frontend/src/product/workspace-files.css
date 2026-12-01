@@ -13,18 +13,10 @@
 .workspace-file-search .product-search { flex: 1; min-width: 0; margin: 0; }
 .workspace-file-filter-selects { display: flex; flex: 2 1 19rem; align-items: end; gap: .55rem; }
 .workspace-file-filter-selects label { display: grid; flex: 1; min-width: 0; gap: .22rem; color: var(--product-muted); font-size: .8rem; font-weight: 700; }
-.workspace-file-filter-selects select {
-  display: block;
-  min-height: 2.35rem;
-  width: 100%;
-  min-width: 0;
-  padding: .37rem .52rem;
-  border: 1px solid var(--product-border);
-  border-radius: .65rem;
-  color: var(--product-ink);
-  background: var(--product-surface);
-  font: inherit;
-  text-overflow: ellipsis;
+.workspace-file-filter-selects .app-select-trigger {
+  --select-height: 2.35rem;
+  --select-padding: .37rem .52rem;
+  --select-background: var(--product-surface);
 }
 .workspace-file-table-wrap { overflow: auto; margin-top: .55rem; border: 1px solid var(--product-border); border-radius: .8rem; }
 .workspace-file-table { width: 100%; border-collapse: collapse; font-size: .84rem; }

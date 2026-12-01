@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Download, Eye, File, FileText, HardDrive, Image, Search, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -332,16 +333,16 @@ export default function WorkspaceFiles({ session, onChanged }) {
             <ProductButton type="submit" styleType="secondary">Search</ProductButton>
           </form>
           <div className="workspace-file-filter-selects">
-            <label>Form<select value={filters.form} onChange={event => changeFilters({ form: event.target.value })}>
-              <option value="">All forms</option>
-              {forms.map(form => <option key={form.id} value={form.id}>{form.name}</option>)}
-            </select></label>
-            <label>Type<select value={filters.kind} onChange={event => changeFilters({ kind: event.target.value })}>
-              <option value="">All files</option><option value="image">Images</option><option value="document">Documents</option><option value="other">Other</option>
-            </select></label>
-            <label>Sort<select value={filters.sort} onChange={event => changeFilters({ sort: event.target.value })}>
-              <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name</option><option value="largest">Largest first</option>
-            </select></label>
+            <label>Form<SelectField value={filters.form} onValueChange={form => changeFilters({ form })}
+              options={[{ value: '', label: 'All forms' }, ...forms.map(({ id, name }) => ({ value: id, label: name }))]} /></label>
+            <label>Type<SelectField value={filters.kind} onValueChange={kind => changeFilters({ kind })} options={[
+              { value: '', label: 'All files' }, { value: 'image', label: 'Images' },
+              { value: 'document', label: 'Documents' }, { value: 'other', label: 'Other' },
+            ]} /></label>
+            <label>Sort<SelectField value={filters.sort} onValueChange={sort => changeFilters({ sort })} options={[
+              { value: 'newest', label: 'Newest first' }, { value: 'oldest', label: 'Oldest first' },
+              { value: 'name', label: 'Name' }, { value: 'largest', label: 'Largest first' },
+            ]} /></label>
           </div>
         </div>
         <ProductNotice error={error}>{notice}</ProductNotice>

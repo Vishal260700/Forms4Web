@@ -35,19 +35,6 @@
   font-size: .82rem;
 }
 
-.security-danger {
-  border-color: var(--product-danger-border);
-}
-
-.security-danger .product-icon-tile {
-  background: var(--product-danger-surface);
-  color: var(--product-danger-ink);
-}
-
-.security-danger > .product-inline-note {
-  margin-block: 1rem 0;
-}
-
 @media (max-width: 440px) {
   .security-section-heading {
     gap: .55rem;

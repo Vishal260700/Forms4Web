@@ -2,6 +2,7 @@ import { BookOpen, ChevronRight, ClipboardList, Code2, CreditCard, FileText, Inb
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
+import SelectField from '../SelectField.jsx';
 import { planName } from '../content/plans.js';
 import { useProductResource } from './api';
 import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate, useProductTimeZone } from './components';
@@ -136,9 +137,7 @@ function SubmissionActivity({ history, period, workspaceId, timeZone }) {
         <div><h2 id="workspace-activity-title">Submission history</h2><p>{days ? 'Daily' : 'Monthly'} submissions received and spam blocked.</p></div>
         <label className="workspace-chart-range">
           <span>History range</span>
-          <select value={range} onChange={event => setRange(event.target.value)}>
-            {historyRanges.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-          </select>
+          <SelectField value={range} onValueChange={setRange} options={historyRanges} />
         </label>
       </div>
       {daily.loading && <ProductLoading label="Loading daily activity…" />}

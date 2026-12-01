@@ -1,4 +1,4 @@
-import { KeyRound, Shield, Trash2 } from 'lucide-react';
+import { KeyRound, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { productApi, useProductAction, useProductResource } from './api';
@@ -109,11 +109,14 @@ function PasswordSettings({ email, state, onSaved }) {
   );
 }
 
-function DeleteAccountDialog({ email, deletion, onClose, onSession }) {
+function DeleteAccountDialog({ user, onClose, onSession }) {
   const navigate = useNavigate();
   const [confirmation, setConfirmation] = useState('');
   const [code, setCode] = useState('');
   const action = useProductAction();
+  const { data, loading, error, reload } = useProductResource('/account/security', user.id);
+  const deletion = data?.deletion;
+  const { email } = user;
 
   function schedule(event) {
     event.preventDefault();
@@ -125,14 +128,25 @@ function DeleteAccountDialog({ email, deletion, onClose, onSession }) {
   }
 
   return (
-    <WorkspaceDialog title="Delete your account?" description={`You will be signed out immediately. Permanent deletion starts after ${deletion.waitDays} days.`} onClose={onClose} busy={action.busy}>
-      {close => (
-        <form className="product-fields security-form" onSubmit={schedule}>
+    <WorkspaceDialog title="Delete your account?" onClose={onClose} busy={action.busy}>
+      {close => {
+        if (loading) return <ProductLoading label="Checking account deletion…" />;
+        if (error) return <>
+          <ProductNotice error={error} />
+          <ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton>
+        </>;
+        if (!deletion) return null;
+        if (deletion.blockedReason) return <>
+          <p>{deletion.blockedReason}</p>
+          <UserJotButton styleType="text" target={{ to: 'messages', compose: { text: 'I need help with account deletion.' } }}>Contact support</UserJotButton>
+        </>;
+        return <form className="product-fields security-form" onSubmit={schedule}>
+          <p>You will be signed out immediately. Permanent deletion starts after {deletion.waitDays} days.</p>
           {deletion.workspacesToDelete > 0 && (
             <p>{deletion.workspacesToDelete === 1 ? 'The workspace you solely own and its forms and submissions will be removed.' : 'Workspaces you solely own and their forms and submissions will be removed.'}</p>
           )}
           <label>Type your account email to confirm
-            <input type="email" name="email" autoComplete="off" spellCheck={false} required maxLength={254} value={confirmation} onChange={event => setConfirmation(event.target.value)} data-initial-focus />
+            <input type="email" name="email" autoComplete="off" spellCheck={false} required maxLength={254} value={confirmation} onChange={event => setConfirmation(event.target.value)} autoFocus />
           </label>
           <VerificationCode email={email} purpose="delete" value={code} setValue={setCode} busy={action.busy} />
           <ProductNotice error={action.error} />
@@ -142,49 +156,35 @@ function DeleteAccountDialog({ email, deletion, onClose, onSession }) {
               {action.busy ? 'Scheduling…' : 'Schedule deletion'}
             </ProductButton>
           </div>
-        </form>
-      )}
+        </form>;
+      }}
     </WorkspaceDialog>
   );
 }
 
-export default function ProfileSecurity({ session, onSession }) {
+export function ProfileDeleteAccount({ user, disabled, onSession }) {
+  const [open, setOpen] = useState(false);
+
+  return <>
+    <ProductButton styleType="danger" aria-haspopup="dialog" disabled={disabled} onClick={() => setOpen(true)}>
+      <Trash2 size={17} aria-hidden="true" /> Delete account
+    </ProductButton>
+    {open && <DeleteAccountDialog user={user} onClose={() => setOpen(false)} onSession={onSession} />}
+  </>;
+}
+
+export default function ProfileSecurity({ session }) {
   const { data, loading, error, reload } = useProductResource('/account/security', session.user.id);
   const [savedPassword, setSavedPassword] = useState(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const state = data && { ...data, ...savedPassword };
 
   return (
     <>
       {loading && <ProductLoading label="Loading security settings…" />}
       {error && <section className="product-panel"><ProductNotice error={error} /><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></section>}
-      {state && (
-        <>
-          {state.passwordLoginEnabled !== false && <PasswordSettings email={session.user.email} state={state} onSaved={setSavedPassword} />}
-          <section className="product-panel security-section security-danger" aria-labelledby="security-deletion-title">
-            <div className="security-section-heading">
-              <span className="product-icon-tile"><Shield size={20} aria-hidden="true" /></span>
-              <div>
-                <h2 id="security-deletion-title">Delete account</h2>
-                <p>Scheduling deletion signs you out and disables sign-in. Your account and workspaces you solely own are permanently removed after {state.deletion.waitDays} days.</p>
-              </div>
-            </div>
-            {state.deletion.blockedReason ? (
-              <div className="product-inline-note">
-                <p>{state.deletion.blockedReason}</p>
-                <UserJotButton styleType="text" target={{ to: 'messages', compose: { text: 'I need help with account deletion.' } }}>Contact support</UserJotButton>
-              </div>
-            ) : (
-              <div className="product-actions">
-                <ProductButton styleType="danger" onClick={() => setDeleteOpen(true)}><Trash2 size={17} aria-hidden="true" /> Delete account</ProductButton>
-              </div>
-            )}
-          </section>
-          {deleteOpen && (
-            <DeleteAccountDialog email={session.user.email} deletion={state.deletion} onClose={() => setDeleteOpen(false)} onSession={onSession} />
-          )}
-        </>
-      )}
+      {state && (state.passwordLoginEnabled === false
+        ? <div className="product-panel"><p>This account signs in with Google.</p></div>
+        : <PasswordSettings email={session.user.email} state={state} onSaved={setSavedPassword} />)}
     </>
   );
 }

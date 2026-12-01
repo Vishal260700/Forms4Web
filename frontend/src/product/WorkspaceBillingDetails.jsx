@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductConfirm, ProductLoading, ProductNotice, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -150,11 +151,11 @@ function TaxIds({ resource, onChanged }) {
       {taxIds?.length < resource.data?.limit && <form className="product-fields" onSubmit={add}>
         <div className="product-billing-details-grid">
           <label>Tax ID type
-            <select name="type" required value={type} onChange={event => setType(event.target.value)}>
-              <option value="">Select a type</option>
-              {Object.entries(taxTypes).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-              <option value="other">Other Stripe type</option>
-            </select>
+            <SelectField name="type" required value={type} onValueChange={setType} options={[
+              { value: '', label: 'Select a type' },
+              ...Object.entries(taxTypes).map(([value, label]) => ({ value, label })),
+              { value: 'other', label: 'Other Stripe type' },
+            ]} />
           </label>
           {type === 'other' && <label>Stripe type code
             <input name="otherType" placeholder="ca_pst_bc" maxLength={42} autoCapitalize="none" spellCheck={false} required />

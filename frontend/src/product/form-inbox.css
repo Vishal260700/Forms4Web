@@ -6,21 +6,17 @@
 .inbox-search { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .3rem; }
 .inbox-search .product-search { flex: 1 1 12rem; margin: 0; }
 .inbox-search-scope { display: flex; align-items: center; gap: .35rem; min-width: 0; }
-.inbox-search-scope select { min-width: 0; width: 8rem; }
+.inbox-search-scope .app-select-trigger { width: 8rem; }
 .inbox-tool-actions { position: relative; display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
 .inbox-quick-export { min-inline-size: 0; max-inline-size: min(100%, 24rem); }
 .inbox-sort-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; margin-top: .8rem; }
 .inbox-sort-filters label { display: grid; gap: .23rem; }
 :is(.inbox-sort-filters label, .inbox-search-scope) { min-width: 0; color: var(--product-muted); font-size: .78rem; font-weight: 700; }
-:is(.inbox-sort-filters, .inbox-search-scope) select {
-  min-height: 2.3rem;
+:is(.inbox-sort-filters, .inbox-search-scope) .app-select-trigger {
+  --select-height: 2.3rem;
+  --select-padding: .36rem .52rem;
+  --select-background: var(--product-surface);
   max-width: 100%;
-  padding-inline: .52rem;
-  border: 1px solid var(--product-border);
-  border-radius: .55rem;
-  background: var(--product-surface);
-  color: var(--product-ink);
-  font: inherit;
 }
 .inbox-column-picker > summary { list-style: none; }
 .inbox-column-picker > summary::-webkit-details-marker { display: none; }
