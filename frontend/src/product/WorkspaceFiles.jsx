@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useEffectEvent, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
+import { workspaceBillingPath } from './billing-workspace';
 import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import { submissionInboxPath } from './form-submission-link';
 import { useToast } from './Toast';
@@ -61,8 +62,8 @@ function StorageSummary({ storage, session }) {
         )}
       </div>
       {canManage && (limit > 0 ? (
-        <ProductLink styleType="secondary" to="/app/billing?addons=storage">Add storage</ProductLink>
-      ) : <UpgradeFeatureButton feature="attachments" />)}
+        <ProductLink styleType="secondary" to={workspaceBillingPath('/app/billing', session.workspace.id, { addons: 'storage' })}>Add storage</ProductLink>
+      ) : <UpgradeFeatureButton feature="attachments" workspace={session.workspace} />)}
     </section>
   );
 }

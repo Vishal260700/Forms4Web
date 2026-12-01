@@ -24,7 +24,7 @@ const layouts = [
   { id: 'custom', title: 'Custom HTML', icon: TextCursorInput, description: 'Use your own formatting and field placeholders.', pro: true },
 ];
 
-function NotificationTemplates({ form, layout, canUseProTemplates, onSelect, onClose }) {
+function NotificationTemplates({ form, workspace, layout, canUseProTemplates, onSelect, onClose }) {
   const [selected, setSelected] = useState(layout);
   const [preview, setPreview] = useState(null);
 
@@ -54,7 +54,7 @@ function NotificationTemplates({ form, layout, canUseProTemplates, onSelect, onC
           })}
         </fieldset>
         {!canUseProTemplates && <div className="product-actions">
-          <UpgradeFeatureButton feature="email-templates" title="Pro email templates" description="Choose from the full gallery or design a custom HTML notification." styleType="text">Explore Pro templates</UpgradeFeatureButton>
+          <UpgradeFeatureButton feature="email-templates" workspace={workspace} styleType="text">Explore Pro templates</UpgradeFeatureButton>
         </div>}
       </>}
     </WorkspaceDialog>
@@ -197,7 +197,7 @@ export default function FormNotifications({ form, session, onForm, visible = tru
       </label>}
       {limit <= 1 && <div className="form-settings-locked">
         <p className="product-field-hint">Add more recipients or send a copy with CC or BCC.</p>
-        <UpgradeFeatureButton feature="email-recipients" title="Multiple email recipients" description="Send submissions to additional verified addresses, including CC and BCC.">Unlock CC and BCC</UpgradeFeatureButton>
+        <UpgradeFeatureButton feature="email-recipients" workspace={session.workspace}>Unlock CC and BCC</UpgradeFeatureButton>
       </div>}
       <FieldTemplateInput label="Subject" name="notificationSubject" maxLength={160} defaultValue={form.notificationSubject} placeholder="New message from {field:name}" />
       <label>Sender display name <span className="product-field-hint">Optional</span><input name="notificationSenderName" maxLength={100} defaultValue={form.notificationSenderName} placeholder="Website contact form" /><span className="product-field-hint">Overrides a submitted <code>from_name</code>. The service keeps its verified sending address.</span></label>
@@ -230,7 +230,7 @@ export default function FormNotifications({ form, session, onForm, visible = tru
     {visible && showCopies && data && <CopyRecipientsDialog routing={selection} data={data} onManage={manageAddresses}
       onApply={(cc, bcc) => setRoutingDraft(current => ({ ...current, cc, bcc }))} onClose={() => setShowCopies(false)} />}
     {visible && managingAddresses && <LinkedEmailsDialog session={session} resource={linkedAddresses} onChange={updateAddresses} onClose={() => setManagingAddresses(false)} />}
-    {visible && showTemplates && <NotificationTemplates form={form} layout={selectedTemplate?.id ?? 'plain'} canUseProTemplates={canUseProTemplates} onSelect={setLayout} onClose={() => setShowTemplates(false)} />}
+    {visible && showTemplates && <NotificationTemplates form={form} workspace={session.workspace} layout={selectedTemplate?.id ?? 'plain'} canUseProTemplates={canUseProTemplates} onSelect={setLayout} onClose={() => setShowTemplates(false)} />}
     {visible && draft && <NotificationPreview form={form} draft={draft} onClose={() => setDraft(null)} />}
   </section>;
 }

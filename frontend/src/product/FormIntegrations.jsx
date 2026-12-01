@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
+import { featurePlanOptions } from './billing-features';
 import { ProductButton, ProductConfirm, ProductCopy, ProductIconButton, ProductLoading, ProductNotice } from './components';
 import GooglePickerSettings from './GooglePickerSettings';
 import GoogleSheetsSettings from './GoogleSheetsSettings';
@@ -25,10 +26,10 @@ const integrations = [
 const existingAirtable = { id: 'airtable', name: 'Airtable', description: 'Manage Airtable destinations already connected to this form.' };
 const switchSetupProviders = new Set(['telegram', 'slack', 'discord', 'json']);
 
-function IntegrationCardControl({ id, name, description, paid, connected, resume, busy, delivery, onOpen }) {
+function IntegrationCardControl({ id, name, description, paid, connected, resume, busy, delivery, workspace, onOpen }) {
   const showSetupSwitch = switchSetupProviders.has(id) && !connected;
   if (!paid && !connected) {
-    return <UpgradeFeatureButton feature={id === 'json' ? 'webhooks' : id} title={name} description={description}
+    return <UpgradeFeatureButton feature={id === 'json' ? 'webhooks' : id} workspace={workspace} title={name} description={description}
       renderTrigger={showSetupSwitch ? (open, badge) => <IntegrationDeliverySwitch name={name} enabled={false}
         disabled={busy} opensDialog describedBy={badge} onChange={open} /> : undefined}>
       {id === 'google-sheets' ? 'Connect Google Sheets' : `Unlock ${name}`}
@@ -243,6 +244,8 @@ export default function FormIntegrations({ form, session, onSummaryChanged }) {
   const sheetStatus = sheets.data?.connection?.status;
   const canAdd = Boolean(data && data.used < data.limit);
   const isPaid = Boolean(data?.limit);
+  const nextDestinationCount = (data?.used ?? 0) + 1;
+  const planOffersMoreDestinations = featurePlanOptions('integration-limit', session.workspace, nextDestinationCount)?.suggested;
   const destinations = data?.destinations || [];
   const hasAirtable = destinations.some(item => item.format === existingAirtable.id);
   const managingAirtable = selectedId === existingAirtable.id && hasAirtable;
@@ -447,7 +450,7 @@ export default function FormIntegrations({ form, session, onSummaryChanged }) {
           <p>{description}</p>
           <div className="product-actions">
             <IntegrationCardControl id={id} name={name} description={description} paid={isPaid} connected={connected}
-              resume={resume} busy={action.busy} delivery={delivery} onOpen={() => openIntegration(id, connected, resume)} />
+              resume={resume} busy={action.busy} delivery={delivery} workspace={session.workspace} onOpen={() => openIntegration(id, connected, resume)} />
             <Link className="form-feature-guide" to={guide}>Guide <ArrowUpRight size={14} aria-hidden="true" /></Link>
           </div>
         </article>;
@@ -465,7 +468,7 @@ export default function FormIntegrations({ form, session, onSummaryChanged }) {
     </section>
     {requesting && <IntegrationRequest onClose={() => setRequesting(false)} />}
     {integration && !picking && <WorkspaceDialog key={selectedId} title={integration.name} description={integration.description} size="medium" onClose={close} busy={action.busy}>
-      {closeDialog => selectedId === 'google-sheets' ? <GoogleSheetsSettings form={form} workspaceId={session.workspace.id} paid={isPaid} canConnect={canAdd}
+      {closeDialog => selectedId === 'google-sheets' ? <GoogleSheetsSettings form={form} workspace={session.workspace} paid={isPaid} canConnect={canAdd}
         onChanged={() => { edit(null); reload(); }} resource={sheets}
         delivery={{ busy: action.busy, onChange: enabled => setDelivery(null, enabled) }} /> : <>
         {loading && <ProductLoading label="Updating destinations…" />}
@@ -513,7 +516,11 @@ export default function FormIntegrations({ form, session, onSummaryChanged }) {
           </> : <ProductButton onClick={() => edit('new')}>Add destination</ProductButton>}
         </div>}
         {isPaid && !canAdd && !loading && <p className="product-inline-note">This form has reached its integration limit. Disconnect a destination to free a slot.</p>}
-        {!isPaid && data && <div className="product-actions"><UpgradeFeatureButton feature={selectedId === 'json' ? 'webhooks' : selectedId} title={integration.name} description={integration.description}>Compare plans</UpgradeFeatureButton></div>}
+        {isPaid && !canAdd && !loading && planOffersMoreDestinations && <div className="product-actions">
+          <UpgradeFeatureButton feature="integration-limit" workspace={session.workspace} minimum={nextDestinationCount}>Compare destination limits</UpgradeFeatureButton>
+        </div>}
+        {!isPaid && data && <div className="product-actions"><UpgradeFeatureButton feature={selectedId === 'json' ? 'webhooks' : selectedId}
+          workspace={session.workspace} title={integration.name} description={integration.description}>Compare plans</UpgradeFeatureButton></div>}
       </>}
     </WorkspaceDialog>}
   </section>;

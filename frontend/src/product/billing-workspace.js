@@ -1,3 +1,4 @@
 export function workspaceBillingPath(path, workspace, query = {}) {
-  return `${path}?${new URLSearchParams({ ...query, workspace })}`;
+  const parameters = new URLSearchParams({ ...query, ...(workspace && { workspace }) });
+  return parameters.size ? `${path}?${parameters}` : path;
 }

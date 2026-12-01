@@ -149,7 +149,7 @@ function FormSetup({ form, session, onChanged, onForm, template }) {
             <p className="product-field-hint">{keyInAction ? 'Set your form method to POST and paste this URL into its action setting.' : 'Choose Form action URL if your website builder cannot add a hidden field.'}</p>
             {keyInAction && <div className="product-access-key"><code aria-label="Form action URL">{actionUrl}</code><ProductCopy value={actionUrl} label="Copy action URL" /></div>}
             {selected !== 'template' && selected !== 'upload' && attachments && <label className="product-attachment-option"><input type="checkbox" checked={includeFiles} onChange={(event) => setIncludeFiles(event.target.checked)} /> Include a file field</label>}
-            {owner && !attachments && <UpgradeFeatureButton feature="attachments" styleType="text">Add file uploads</UpgradeFeatureButton>}
+            {owner && !attachments && <UpgradeFeatureButton feature="attachments" workspace={session.workspace} styleType="text">Add file uploads</UpgradeFeatureButton>}
           </div>
         </details>
         <TestSubmission form={form} workspaceId={session.workspace.id} canManage={canManage} onChanged={onChanged} />

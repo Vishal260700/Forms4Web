@@ -144,6 +144,8 @@
 .product-upgrade-plan > :is(.product-pill, .product-button) { margin-block-start: auto; }
 .product-upgrade-plan > .product-upgrade-benefits { padding-block-end: .85rem; }
 .product-upgrade-plan h3 { font-size: 1.35rem; }
+.product-upgrade-plan-heading { display: flex; flex-wrap: wrap; gap: .3rem .55rem; align-items: center; }
+.product-upgrade-feature-match { margin-block: .3rem .65rem; color: var(--product-good-ink); font-size: .86rem; font-weight: 750; }
 .product-upgrade-plan .product-button { max-width: 100%; white-space: normal; }
 .product-billing-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
 .product-billing-overview > .product-panel { margin-block-end: 0; }

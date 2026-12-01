@@ -7,7 +7,7 @@ import { PageIntro } from './Catalog.jsx';
 import { Faq, highlights } from './Home.jsx';
 import { usePageTitle } from './PublicLayout.jsx';
 
-const commonFeatures = ['Email notifications and inbox', 'CSV export', 'Submission redirect', 'Honeypot and domain restrictions', 'hCaptcha'];
+const commonFeatures = ['Email notifications and inbox', 'CSV export', 'Submission redirect', 'Honeypot spam filtering', 'hCaptcha'];
 const rows = [
   ['Monthly submissions', plan => plan.submissions.toLocaleString('en-US')], ['Forms per workspace', () => 'Unlimited'], ['Websites', () => 'Unlimited'], ['Teammate seats', plan => plan.teammateSeats],
   ['Recipients per notification (To and CC)', plan => plan.recipients], ['Linked email addresses per workspace', plan => plan.linkedAddresses],
@@ -16,6 +16,7 @@ const rows = [
   ['File attachments per submission', plan => plan.files || 'Unavailable'],
   ['Attachment storage per workspace', plan => plan.attachmentStorage || 'Unavailable'],
   ...commonFeatures.map(feature => [feature, () => true]),
+  ['Domain restrictions in form settings', plan => plan.id !== 'free'],
   ['Turnstile and reCAPTCHA v2/v3', plan => plan.id !== 'free'], ['Signed webhooks', plan => plan.id !== 'free'],
   ['Google Sheets when configured', plan => plan.id !== 'free'],
   ['Notification layouts', () => '3 layouts'], ['Custom HTML notification templates', plan => Boolean(plan.apiKeys)],

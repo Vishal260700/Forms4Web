@@ -188,7 +188,7 @@ function FormSecurity({ form, session, onForm }) {
         <span>Accept older reCAPTCHA v3 embeds<span className="product-field-hint">Enable this if your existing form sends a <code>recaptcha_response</code> token for the <code>contact</code> action.</span></span>
         <input type="checkbox" role="switch" name="allowLegacyRecaptchaV3" defaultChecked={form.allowLegacyRecaptchaV3} disabled={busy} />
       </label>}
-      {captchaProviders.length < Object.keys(captchaWidgets).length && <div><UpgradeFeatureButton feature="captcha">Explore paid CAPTCHA providers</UpgradeFeatureButton></div>}
+      {captchaProviders.length < Object.keys(captchaWidgets).length && <div><UpgradeFeatureButton feature="captcha" workspace={session.workspace}>Explore paid CAPTCHA providers</UpgradeFeatureButton></div>}
       <div className="form-settings-divider">
         <label className="form-settings-switch"><span>Advanced spam filter<span className="product-field-hint">Send likely spam to the form’s spam folder before email and integration delivery.</span></span><input type="checkbox" role="switch" checked={filter} onChange={event => setFilter(event.target.checked)} /></label>
       </div>
@@ -199,7 +199,7 @@ function FormSecurity({ form, session, onForm }) {
       <div className="form-settings-divider">
         {canEditDomains ? <label>Restrict to domains<textarea name="domains" rows={3} defaultValue={form.domains?.join('\n')} placeholder="example.com" /><span className="product-field-hint">Separate exact hostnames with commas or new lines. List each subdomain individually. Leave blank to allow submissions from any website.</span></label> : <div className="form-settings-locked">
           <div><h3>Restrict to domains</h3><p>Accept submissions only from sites you specify.</p></div>
-          <UpgradeFeatureButton feature="domain-restriction">Unlock</UpgradeFeatureButton>
+          <UpgradeFeatureButton feature="domain-restriction" workspace={session.workspace}>Unlock</UpgradeFeatureButton>
         </div>}
       </div>
       <div className="product-actions"><ProductButton type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save security settings'}</ProductButton></div>
@@ -233,7 +233,7 @@ function FormAutoresponder({ form, session, onForm, visible }) {
   }
 
   return <SettingsSection section="autoresponder" icon={Reply} color="sky">
-    {!canCustomize ? <div className="form-settings-locked"><p>Customize the reply message, subject, and sender your visitors see.</p><UpgradeFeatureButton feature="autoresponder">Unlock automatic replies</UpgradeFeatureButton></div> : <>
+    {!canCustomize ? <div className="form-settings-locked"><p>Customize the reply message, subject, and sender your visitors see.</p><UpgradeFeatureButton feature="autoresponder" workspace={session.workspace}>Unlock automatic replies</UpgradeFeatureButton></div> : <>
       {!session.capabilities?.email && <p className="product-inline-note">This deployment saves your settings. Sending starts once SMTP is configured.</p>}
       {!hasCaptcha && <p className="product-inline-note"><Link to={{ search, hash: '#form-settings-security' }}>Set up CAPTCHA</Link> before enabling automatic replies.</p>}
       <form className="product-fields" onSubmit={event => {
@@ -355,7 +355,7 @@ function FormAdvanced({ form, session, onChanged, visible, busy, onSave }) {
           </div>
         </div> : <div className="form-settings-locked">
           <div><h3>Email introduction</h3><p>Customize or hide the introduction above the submitted fields.</p></div>
-          <UpgradeFeatureButton feature="email-introduction" title="Email introductions" description="Write your own message or hide the introduction in submission notifications.">Unlock</UpgradeFeatureButton>
+          <UpgradeFeatureButton feature="email-introduction" workspace={session.workspace}>Unlock</UpgradeFeatureButton>
         </div>}
       </div>
       <div className="product-fields form-settings-divider">
@@ -371,7 +371,7 @@ function FormAdvanced({ form, session, onChanged, visible, busy, onSave }) {
           <p className="product-field-hint">{retention === 'forever'
             ? `New submissions are kept for ${historyDays} days while indefinite storage is unavailable.`
             : 'Pro and Agency can keep submissions indefinitely.'}</p>
-          <UpgradeFeatureButton feature="indefinite-retention" styleType="text">Explore indefinite storage</UpgradeFeatureButton>
+          <UpgradeFeatureButton feature="indefinite-retention" workspace={session.workspace} styleType="text">Explore indefinite storage</UpgradeFeatureButton>
         </div>}
       </div>
       <label className="form-settings-switch form-settings-divider">

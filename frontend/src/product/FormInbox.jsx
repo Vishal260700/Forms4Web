@@ -4,6 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
+import { workspaceBillingPath } from './billing-workspace';
 import { ProductButton, ProductConfirm, ProductEmpty, ProductIconButton, ProductLink, ProductLoading, ProductNotice, useProductDate } from './components';
 import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
@@ -1123,7 +1124,8 @@ export default function FormInbox({ form, session, onChanged, onSummaryChanged }
         {data?.total > 0 && !items.length && offset > 0 && <ProductButton styleType="secondary" onClick={() => setOffset(0)}>Back to latest</ProductButton>}
         <div className="inbox-history">
           {days > 0 && <p>{folder === 'spam' ? `Spam history covers the last ${days} days.` : `This inbox shows stored submissions from the last ${days} days.`}</p>}
-          {canUpgradeHistory && <ProductLink to={`/app/billing?upgrade=true&feature=${folder === 'spam' ? 'spam-history' : 'submission-history'}`} styleType="text">Explore longer history</ProductLink>}
+          {canUpgradeHistory && <ProductLink styleType="text" to={workspaceBillingPath('/app/billing', workspaceId,
+            { upgrade: 'true', feature: folder === 'spam' ? 'spam-history' : 'submission-history' })}>Explore longer history</ProductLink>}
           <ProviderLink className="inbox-api-link" to="/docs/submissions-api">Use the API <ArrowUpRight size={14} aria-hidden="true" /></ProviderLink>
         </div>
       </div>

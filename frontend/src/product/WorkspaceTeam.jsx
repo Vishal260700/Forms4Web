@@ -6,6 +6,7 @@ import { ProductButton, ProductIconButton, ProductLink, ProductLoading, ProductN
 import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
+import { workspaceBillingPath } from './billing-workspace';
 import './workspace-team.css';
 
 const pageSize = 10;
@@ -213,8 +214,8 @@ export default function TeamPage({ session }) {
           {(canInvite || usedSeats > 0) && <span className="team-seat-count">{usedSeats.toLocaleString()} / {seatLimit.toLocaleString()} teammate seats</span>}
           {canInvite ? hasOpenSeat
             ? <ProductButton aria-haspopup="dialog" onClick={() => openDialog({ kind: 'invite' })}><Plus size={17} aria-hidden="true" /> Invite member</ProductButton>
-            : <ProductLink styleType="secondary" to="/app/billing">Manage seats</ProductLink>
-            : <UpgradeFeatureButton feature="team" styleType="primary"><Plus size={17} aria-hidden="true" /> Invite member</UpgradeFeatureButton>}
+            : <ProductLink styleType="secondary" to={workspaceBillingPath('/app/billing', workspace.id, { addons: 'seats' })}>Manage seats</ProductLink>
+            : <UpgradeFeatureButton feature="team" workspace={workspace} styleType="primary"><Plus size={17} aria-hidden="true" /> Invite member</UpgradeFeatureButton>}
         </div>}
       </div>
       {resource.loading && <ProductLoading label="Loading members…" />}

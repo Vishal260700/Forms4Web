@@ -8,7 +8,7 @@ import IntegrationDeliverySwitch from './IntegrationDeliverySwitch';
 import IntegrationTest from './IntegrationTest';
 import { useToast } from './Toast';
 
-export default function GoogleSheetsSettings({ form, workspaceId, canConnect, onChanged, resource, paid, delivery }) {
+export default function GoogleSheetsSettings({ form, workspace, canConnect, onChanged, resource, paid, delivery }) {
   const toast = useToast();
   const productDate = useProductDate();
   const endpoint = `/forms/${form.id}/google-sheets`;
@@ -77,11 +77,11 @@ export default function GoogleSheetsSettings({ form, workspaceId, canConnect, on
             {needsReconnect && data.available && <ProductButton onClick={() => authorize()} disabled={busy}>Reconnect Google Sheets</ProductButton>}
             {data.available && data.pickerAvailable && !data.selectionPending && <ProductButton styleType="secondary" onClick={() => authorize('existing')} disabled={busy}>Change spreadsheet</ProductButton>}
             {data.available && data.selectionPending && <ProductButton styleType="secondary" onClick={resumeSelection} disabled={busy}>Resume spreadsheet selection</ProductButton>}
-            {!paid && data.configured && <UpgradeFeatureButton feature="google-sheets">Resume sheet delivery</UpgradeFeatureButton>}
+            {!paid && data.configured && <UpgradeFeatureButton feature="google-sheets" workspace={workspace}>Resume sheet delivery</UpgradeFeatureButton>}
             <ProductConfirm title="Disconnect Google Sheets?" description="Disconnecting stops delivery of future submissions to this spreadsheet."
               confirmText="Disconnect" triggerIcon={Unplug} triggerLabel="Disconnect Google Sheets" onConfirm={disconnect} busy={busy} />
           </div>
-          <IntegrationTest path={`${endpoint}/tests`} workspaceId={workspaceId} disabled={busy}
+          <IntegrationTest path={`${endpoint}/tests`} workspaceId={workspace.id} disabled={busy}
             destination={{ name: 'Google Sheets', format: 'google-sheets', active: data.available && connection.status === 'active' }} />
         </> : <>
           <p>Copy each new response to a tab in Google Sheets, with a column for each form field.</p>
@@ -90,7 +90,7 @@ export default function GoogleSheetsSettings({ form, workspaceId, canConnect, on
             {data.available && canConnect && <ProductButton onClick={() => authorize()} disabled={busy}>Create a new spreadsheet</ProductButton>}
             {data.available && canConnect && data.pickerAvailable && <ProductButton styleType="secondary" onClick={() => authorize('existing')} disabled={busy}>Choose an existing spreadsheet</ProductButton>}
             {data.available && data.selectionPending && <ProductButton styleType="secondary" onClick={resumeSelection} disabled={busy}>Resume spreadsheet selection</ProductButton>}
-            {!paid && <UpgradeFeatureButton feature="google-sheets">Unlock Google Sheets</UpgradeFeatureButton>}
+            {!paid && <UpgradeFeatureButton feature="google-sheets" workspace={workspace}>Unlock Google Sheets</UpgradeFeatureButton>}
             <Link to="/integrations/google-sheets">Setup guide</Link>
           </div>
           {!data.configured && <p>Google Sheets is disabled on this deployment.</p>}

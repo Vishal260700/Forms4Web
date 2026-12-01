@@ -129,7 +129,7 @@ export default function WorkspaceApiKeys({ session }) {
             {paid ? (
               <ProductButton aria-haspopup="dialog" disabled={!canCreate} onClick={() => setCreating(true)}><Plus size={17} aria-hidden="true" /> New API key</ProductButton>
             ) : (
-              <UpgradeFeatureButton feature="api-keys" styleType="primary"><Plus size={17} aria-hidden="true" /> New API key</UpgradeFeatureButton>
+              <UpgradeFeatureButton feature="api-keys" workspace={session.workspace} styleType="primary"><Plus size={17} aria-hidden="true" /> New API key</UpgradeFeatureButton>
             )}
           </div>
         </div>

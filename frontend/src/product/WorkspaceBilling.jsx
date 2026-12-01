@@ -1,7 +1,7 @@
 import { ArrowUpRight, CreditCard, Gauge, HardDrive, Mail, Plus, ReceiptText, Sparkles, UsersRound } from 'lucide-react';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { planName } from '../content/plans';
+import { planName, plans } from '../content/plans';
 import { productApi, useProductAction, useProductResource } from './api';
 import { checkoutSubtotal, formatBillingAmount } from './billing-money';
 import { workspaceBillingPath } from './billing-workspace';
@@ -301,7 +301,7 @@ function SubscriptionAddonsDialog({ workspaceId, canPay, canManage, onClose, onP
               }}
             </AddonRows>
           )}
-          {target === 'storage' && !quote && !pendingPayment && !resource.loading && resource.data?.state !== 'ready' && (
+          {target !== 'true' && !quote && !pendingPayment && !resource.loading && resource.data?.state !== 'ready' && (
             <AddonRows target={target}>{() => null}</AddonRows>
           )}
           {quote && <AddonReview quote={quote} processing={outcome?.status === 'processing'} />}
@@ -559,12 +559,12 @@ function BillingPage({ session, onRefresh }) {
   const portalAction = useProductAction(toast.error);
   const billingBusy = action.busy || portalAction.busy;
   const cycle = params.get('cycle');
-  const selectedPlan = params.get('plan');
+  const selectedPlan = plans.find(plan => plan.id === params.get('plan'))?.id;
   const checkoutResult = params.get('checkout');
   const returnedSession = params.get('session_id');
   const portalReturn = params.get('portal') === 'return';
   const addOnTarget = params.get('addons');
-  const showAddons = addOnTarget === 'true' || addOnTarget === 'storage';
+  const showAddons = addOnTarget === 'true' || addons.some(addon => addon.sku === addOnTarget);
   const wantsUpgrade = params.get('upgrade') === 'true' || Boolean(selectedPlan);
   const canManage = workspace.role === 'owner';
   const canPay = canManage && Boolean(capabilities?.billing);
@@ -607,7 +607,7 @@ function BillingPage({ session, onRefresh }) {
   function showPlans() {
     action.clearError();
     portalAction.clearError();
-    changeParams(next => { next.delete('addons'); next.delete('planChange'); next.set('upgrade', 'true'); next.delete('feature'); });
+    changeParams(next => { next.delete('addons'); next.delete('planChange'); next.set('upgrade', 'true'); next.delete('feature'); next.delete('minimum'); });
   }
 
   function closeAddons() {
@@ -625,7 +625,7 @@ function BillingPage({ session, onRefresh }) {
   function closePlans() {
     action.clearError();
     portalAction.clearError();
-    changeParams(next => { next.delete('upgrade'); next.delete('feature'); next.delete('plan'); });
+    changeParams(next => { next.delete('upgrade'); next.delete('feature'); next.delete('minimum'); next.delete('plan'); });
   }
 
   function openAgencyChange() {
@@ -669,7 +669,7 @@ function BillingPage({ session, onRefresh }) {
     action.clearError();
     portalAction.clearError();
     changeParams(next => {
-      for (const key of ['checkout', 'session_id', 'addons', 'planChange', 'feature']) next.delete(key);
+      for (const key of ['checkout', 'session_id', 'addons', 'planChange', 'feature', 'minimum']) next.delete(key);
       next.set('plan', selection.plan);
       next.set('cycle', selection.interval === 'year' ? 'annual' : 'monthly');
       next.set('upgrade', 'true');
@@ -745,7 +745,7 @@ function BillingPage({ session, onRefresh }) {
             capacity={capacity} onCapacity={setCapacity} enabled={addonsEnabled} invalidCapacity={invalidCapacity}
             onClose={closeAddons} onContinue={continueToPlans} target={addOnTarget} returnToPlans={wantsUpgrade && canSetCheckoutAddons} />)}
       {showUpgrade && (
-        <UpgradePlansDialog workspace={workspace} feature={params.get('feature')} interval={interval}
+        <UpgradePlansDialog workspace={workspace} feature={params.get('feature')} minimum={params.get('minimum')} interval={interval}
           onInterval={setBillingCycle}
           selectedPlan={selectedPlan} canPay={canPay} busy={billingBusy} error={action.error?.status === 409 ? action.error : null}
           portalPlanChangesRestricted={subscription?.portalPlanChangesRestricted} portalError={portalAction.error}

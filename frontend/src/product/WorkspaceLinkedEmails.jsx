@@ -2,7 +2,8 @@ import { KeyRound, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { planName } from '../content/plans';
 import { productApi, useProductAction, useProductResource } from './api';
-import { ProductButton, ProductConfirm, ProductIconButton, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { ProductButton, ProductConfirm, ProductIconButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { workspaceBillingPath } from './billing-workspace';
 import { useToast } from './Toast';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
@@ -140,8 +141,11 @@ function RemoveAddress({ workspaceId, address, pending, onChange }) {
 }
 
 function LinkedEmailManager({ session, resource, onChange, children }) {
-  const canManage = session.workspace.role === 'owner';
-  const workspaceId = session.workspace.id;
+  const { workspace, capabilities } = session;
+  const canManage = workspace.role === 'owner';
+  const workspaceId = workspace.id;
+  const canAddCapacity = workspace.hasSubscription && ['pro', 'business'].includes(workspace.plan) &&
+    capabilities?.billing && capabilities.capacityCheckout?.includes('linkedAddresses');
   const { data, error, loading, reload } = resource;
   const [dialog, setDialog] = useState(null);
   const toast = useToast();
@@ -194,9 +198,10 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
             </tbody>
           </table>
         </div>
-        {full && <div className="product-workspace-callout">
-          <p>You’ve reached the linked-email limit on the {planName(session.workspace.plan)} plan.</p>
-          <UpgradeFeatureButton feature="linked-emails" />
+        {full && canManage && <div className="product-workspace-callout">
+          <p>You’ve reached the linked-email limit on the {planName(workspace.plan)} plan.</p>
+          {canAddCapacity ? <ProductLink styleType="secondary" to={workspaceBillingPath('/app/billing', workspaceId, { addons: 'linkedAddresses' })}>Add linked email slots</ProductLink>
+            : <UpgradeFeatureButton feature="linked-emails" workspace={workspace} minimum={occupied + 1} />}
         </div>}
       </>
     )}
