@@ -11,6 +11,7 @@ import WorkspaceDialog from './WorkspaceDialog';
 import { UserJotButton, useWorkspaceUserJot } from './WorkspaceUserJot';
 import WorkspaceBillingDetails from './WorkspaceBillingDetails';
 import WorkspacePlanChange from './WorkspacePlanChange';
+import WorkspaceProcessingAgreement from './WorkspaceProcessingAgreement';
 import { BillingCycleSelector, SubscriptionPlanSupport, UpgradePlansDialog } from './WorkspaceUpgrade';
 import './workspace-settings.css';
 
@@ -733,6 +734,7 @@ function BillingPage({ session, onRefresh }) {
         <UsageCard workspace={workspace} />
       </div>
       {showPortal && <InvoiceHistory key={invoiceRevision} workspaceId={workspace.id} />}
+      <WorkspaceProcessingAgreement available={capabilities?.dpaDownload} dated={capabilities?.dpaDated} />
       {showPortal && showBillingDetails && <WorkspaceBillingDetails key={workspace.id} workspaceId={workspace.id} onClose={() => setShowBillingDetails(false)} />}
       {showAddons && (workspace.hasSubscription
         ? <SubscriptionAddonsDialog workspaceId={workspace.id} canPay={canPay} canManage={canManage} onClose={closeAddons} target={addOnTarget}
