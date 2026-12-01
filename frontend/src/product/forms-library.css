@@ -2,8 +2,7 @@
 
 .product-library-heading,
 .product-library-identity,
-.product-library-row-actions,
-.product-library-dialog-header {
+.product-library-row-actions {
   display: flex;
   align-items: center;
   gap: .65rem;
@@ -96,11 +95,6 @@
 .product-library-menu-panel button:not(:disabled):is(:hover, :focus-visible) { background: var(--product-lavender); }
 .product-library-menu-panel button:disabled { opacity: .45; cursor: default; }
 .product-library-menu-panel .product-library-menu-delete { color: var(--product-danger-ink); }
-.product-dialog.product-library-dialog { width: min(calc(100% - 1.5rem), 32rem); max-height: min(85dvh, 42rem); overflow-y: auto; }
-.product-library-dialog-header { justify-content: space-between; }
-.product-library-dialog h2 { font-size: clamp(1.35rem, 4vw, 1.7rem); }
-.product-library-dialog > p { margin-block: .25rem 1rem; overflow-wrap: anywhere; }
-.product-library-dialog .product-actions { margin-top: .25rem; }
 
 @container (max-width: 39rem) {
   .product-library-table,

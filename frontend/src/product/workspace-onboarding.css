@@ -45,6 +45,7 @@
 .onboarding-content h1:focus { outline: none; }
 .onboarding-content > p { margin: 0; max-width: 40ch; color: #514865; font-size: 1rem; line-height: 1.6; }
 .onboarding-form { display: grid; gap: 16px; margin-top: 24px; }
+.onboarding-invitations-link { margin-block-start: 16px; }
 .onboarding-form > label { display: grid; gap: 8px; font-weight: 600; }
 .onboarding-form input:not([type="radio"]) {
   width: 100%;

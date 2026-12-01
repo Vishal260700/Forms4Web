@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ClipboardList, Globe2, Inbox, Layers3, Sparkles, UsersRound } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { productApi, useProductAction } from './api';
-import { ProductBrand, ProductButton, ProductNotice } from './components';
+import { ProductBrand, ProductButton, ProductLink, ProductNotice } from './components';
 import './workspace-onboarding.css';
 
 const steps = ['welcome', 'workspace', 'role', 'goal', 'source', 'volume', 'team', 'plan', 'ready'];
@@ -146,7 +146,6 @@ function PersonalWorkspaceOnboarding({ session, onSession }) {
     <OnboardingLayout step={step} progress={index + 1} icon={questionsStep?.icon}>
       <h1 ref={heading} tabIndex={-1}>{title}</h1>
       {step === 'welcome' && <p>Set up your workspace for the forms and submissions you’ll manage.</p>}
-      {step === 'workspace' && <p>You can change this name later in workspace settings.</p>}
       {step === 'plan' && <p>{canChoosePlan ? 'Start on Free or review a paid plan once setup is complete.' : `Your access to ${session.workspace.name} is ready.`}</p>}
       {step === 'ready' && <p>Create a form, connect it to your site, and collect submissions in your dashboard.</p>}
       <form onSubmit={advance} className="onboarding-form">
@@ -168,6 +167,7 @@ function PersonalWorkspaceOnboarding({ session, onSession }) {
           </ProductButton>
         </div>
       </form>
+      {session.hasWorkspaceInvitations && <ProductLink styleType="secondary" className="onboarding-invitations-link" to="/app/invitations">View workspace invitations</ProductLink>}
     </OnboardingLayout>
   );
 }

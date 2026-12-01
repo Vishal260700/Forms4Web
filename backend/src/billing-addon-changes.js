@@ -317,6 +317,7 @@ export function registerAddonChanges({ router, auth, store, config, stripe, conf
   }
 
   router.get("/billing/addons", requireSession, requireOwner, configured, async (req, res) => {
+    activeWorkspace(req, req.query.workspace);
     await consume(db, "billing-addons:" + req.actor.workspace, 30, 60_000);
     const subscription = await currentSubscription(req.actor.workspace);
     const selection = describe(subscription);
@@ -330,6 +331,7 @@ export function registerAddonChanges({ router, auth, store, config, stripe, conf
   });
 
   router.post("/billing/addons/review", protectMutation, requireSession, requireOwner, configured, async (req, res) => {
+    activeWorkspace(req, req.query.workspace);
     const desired = parse(reviewSchema, req.body).quantities;
     await consume(db, "billing-addon-review:" + req.actor.workspace, 20, 60_000);
     const subscription = await currentSubscription(req.actor.workspace);
@@ -457,6 +459,7 @@ export function registerAddonChanges({ router, auth, store, config, stripe, conf
   });
 
   router.post("/billing/addons/apply", protectMutation, requireSession, requireOwner, configured, async (req, res) => {
+    activeWorkspace(req, req.query.workspace);
     const { quote } = parse(applySchema, req.body);
     const terms = readQuote(req.actor, quote);
     const currency = terms.currency ?? "usd";

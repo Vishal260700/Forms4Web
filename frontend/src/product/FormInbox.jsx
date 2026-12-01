@@ -39,6 +39,7 @@ const deliveryColumn = { id: 'meta:delivery_status', label: 'Delivery status' };
 const detailsColumn = 'row:details';
 const minimumColumnWidth = 64;
 const maximumColumnWidth = 1600;
+const maxCsvColumns = 202;
 const cellOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 function FolderTabs({ folder, baseId, onChange }) {
@@ -135,7 +136,7 @@ function SubmissionDeliveries({ submission, resource, inSpam }) {
   </section>;
 }
 
-function SubmissionDialog({ form, id, workspaceId, canManage, onClose, onChanged, onDeliverySettled }) {
+function SubmissionDialog({ form, id, workspaceId, canManage, linkedFolder, onFolderResolved, onClose, onChanged, onDeliverySettled }) {
   const productDate = useProductDate();
   const [preview, setPreview] = useState(null);
   const base = `/forms/${form.id}/submissions/${encodeURIComponent(id)}`;
@@ -152,6 +153,12 @@ function SubmissionDialog({ form, id, workspaceId, canManage, onClose, onChanged
   const initialPending = unfinishedDelivery.has(detail?.deliveryStatus) ||
     detail?.deliveries?.some(job => unfinishedDelivery.has(job.status));
   const settled = useRef(false);
+
+  useEffect(() => {
+    if (!submission || !linkedFolder) return;
+    const actualFolder = inSpam ? 'spam' : 'inbox';
+    if (actualFolder !== linkedFolder) onFolderResolved(actualFolder);
+  }, [submission, linkedFolder, inSpam, onFolderResolved]);
 
   useEffect(() => {
     if (settled.current || !status.data || status.data.pending || !detail) return;
@@ -180,7 +187,7 @@ function SubmissionDialog({ form, id, workspaceId, canManage, onClose, onChanged
   }
 
   return <>
-    <WorkspaceDialog title="Submission details" wide busy={action.busy} onClose={onClose}>
+    <WorkspaceDialog title="Submission details" size="medium" busy={action.busy} onClose={onClose}>
       {() => <>
         {resource.loading && <ProductLoading label="Loading submission…" />}
         <ProductNotice error={resource.error || action.error || (accessLost && status.error)} />
@@ -284,9 +291,10 @@ function signInForExport() {
   window.location.reload();
 }
 
-function SubmissionCsvForm({ form, folder, columns, className, label, children }) {
+function SubmissionCsvForm({ form, workspaceId, folder, columns, filters, className, label, children }) {
   const downloadFrame = `submission-export-${useId()}`;
   const [downloadError, setDownloadError] = useState(null);
+  const query = new URLSearchParams({ response: 'frame', workspace: workspaceId });
 
   function readDownloadError(event) {
     const result = event.currentTarget.contentDocument?.querySelector('[data-export-error]');
@@ -294,9 +302,10 @@ function SubmissionCsvForm({ form, folder, columns, className, label, children }
   }
 
   return (
-    <form className={className} aria-label={label} action={`/api/forms/${form.id}/submissions.csv?response=frame`}
+    <form className={className} aria-label={label} action={`/api/forms/${form.id}/submissions.csv?${query}`}
       method="post" target={downloadFrame} onSubmit={() => setDownloadError(null)}>
       <input type="hidden" name="folder" value={folder} />
+      {filters && <input type="hidden" name="filters" value={JSON.stringify(filters)} />}
       {columns ? <input type="hidden" name="columns" value={JSON.stringify(columns)} /> : <input type="hidden" name="mode" value="all" />}
       {children(downloadError)}
       <iframe hidden name={downloadFrame} title="CSV download result" onLoad={readDownloadError} />
@@ -304,12 +313,18 @@ function SubmissionCsvForm({ form, folder, columns, className, label, children }
   );
 }
 
-function SubmissionExport({ form, folder, onClose }) {
-  const { data, loading, error, reload } = useProductResource(`/forms/${form.id}/submissions/export-fields?folder=${folder}`);
+function SubmissionExport({ form, workspaceId, folder, filters, matchingCount, folderCount, tableColumns, onClose }) {
+  const query = new URLSearchParams({ folder, workspace: workspaceId });
+  const { data, loading, error, reload } = useProductResource(`/forms/${form.id}/submissions/export-fields?${query}`, workspaceId);
+  const [scope, setScope] = useState(filters && matchingCount > 0 ? 'matching' : 'folder');
   const [chosen, setChosen] = useState(null);
-  const columns = data?.columns || [];
-  const selected = chosen ?? new Set(columns.filter(column => column.selected).map(column => column.id));
-  const selectedIds = columns.filter(column => selected.has(column.id)).map(column => column.id);
+  const catalog = data?.columns ?? [];
+  const columns = new Map(catalog.map(column => [column.id, column]));
+  for (const column of tableColumns) if (!columns.has(column.id)) columns.set(column.id, column);
+  const selected = chosen ?? new Set(catalog.filter(column => column.selected).map(column => column.id));
+  const selectedIds = [...selected].filter(id => columns.has(id));
+  const matching = scope === 'matching' && Boolean(filters);
+  const tooManyColumns = selectedIds.length > maxCsvColumns;
 
   function toggle(id, checked) {
     const next = new Set(selected);
@@ -319,7 +334,7 @@ function SubmissionExport({ form, folder, onClose }) {
   }
 
   return (
-    <WorkspaceDialog title="Export submissions" description={`Download the available ${folder} history as a CSV.`} onClose={onClose}>
+    <WorkspaceDialog title="Export submissions" description={`Download a CSV from the ${folder === 'spam' ? 'Spam' : 'Inbox'} folder.`} onClose={onClose}>
       {close => (
         <>
           {loading && <ProductLoading label="Loading export fields…" />}
@@ -328,12 +343,24 @@ function SubmissionExport({ form, folder, onClose }) {
             <ProductButton styleType="secondary" onClick={error.status === 401 ? signInForExport : reload}>{error.status === 401 ? 'Sign in' : 'Try again'}</ProductButton>
           </>}
           {data && (
-            <SubmissionCsvForm form={form} folder={folder} columns={selectedIds}>
+            <SubmissionCsvForm form={form} workspaceId={workspaceId} folder={folder} columns={selectedIds} filters={matching ? filters : undefined}>
               {downloadError => <>
+                {filters && <fieldset className="inbox-export-fields">
+                  <legend>Rows to export</legend>
+                  <div className="inbox-export-scopes">
+                    <label><input type="radio" name="exportScope" value="matching" checked={matching} disabled={!matchingCount}
+                      onChange={() => setScope('matching')} /> Matching submissions ({matchingCount.toLocaleString()})</label>
+                    <label><input type="radio" name="exportScope" value="folder" checked={!matching} onChange={() => setScope('folder')} />
+                      All submissions in this folder ({folderCount.toLocaleString()})</label>
+                  </div>
+                  {matching && <p className="product-field-hint">Includes matches across all pages in the selected date order.</p>}
+                </fieldset>}
                 <fieldset className="inbox-export-fields">
                   <legend>Select fields to export</legend>
+                  {Boolean(tableColumns.length) && <ProductButton styleType="text" className="inbox-export-table-columns"
+                    onClick={() => setChosen(new Set(tableColumns.map(column => column.id)))}>Use table columns</ProductButton>}
                   <div className="inbox-export-options">
-                    {columns.map(({ id, label }) => (
+                    {[...columns.values()].map(({ id, label }) => (
                       <label key={id}>
                         <input type="checkbox" checked={selected.has(id)} onChange={event => toggle(id, event.target.checked)} />
                         <span>{label}</span>
@@ -341,13 +368,14 @@ function SubmissionExport({ form, folder, onClose }) {
                     ))}
                   </div>
                 </fieldset>
-                <p className="inbox-export-count" role="status">{selectedIds.length} of {columns.length} fields selected</p>
+                <p className="inbox-export-count" role="status">{selectedIds.length} of {columns.size} fields selected
+                  {tooManyColumns && `. Choose up to ${maxCsvColumns} fields.`}</p>
                 <ProductNotice error={downloadError} />
                 <div className="product-actions">
                   <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
                   {downloadError?.status === 401
                     ? <ProductButton onClick={signInForExport}>Sign in</ProductButton>
-                    : <ProductButton type="submit" disabled={!selectedIds.length}><Download size={16} aria-hidden="true" /> Export CSV</ProductButton>}
+                    : <ProductButton type="submit" disabled={!selectedIds.length || tooManyColumns || (matching && !matchingCount)}><Download size={16} aria-hidden="true" /> Export CSV</ProductButton>}
                 </div>
               </>}
             </SubmissionCsvForm>
@@ -652,25 +680,35 @@ export default function FormInbox({ form, session, onChanged }) {
   const { state: locationState } = useLocation();
   const navigate = useNavigate();
   const folderBaseId = useId();
+  const workspaceId = session.workspace.id;
+  const userId = session.user.id;
+  const inboxScope = `${workspaceId}:${userId}`;
   const folder = params.get('folder') === 'spam' ? 'spam' : 'inbox';
   const inactiveFolder = folder === 'inbox' ? 'spam' : 'inbox';
   const active = params.get('submission');
-  const [search, setSearch] = useState(null);
+  const storedView = locationState?.submissionInboxView;
+  const view = storedView?.formId === form.id && storedView.workspaceId === workspaceId &&
+    storedView.userId === userId && storedView.folder === folder ? storedView : null;
+  const search = view?.search;
+  const term = search?.term ?? '';
+  const searchField = search?.field ?? '';
+  const [draft, setDraft] = useState(term);
+  const [draftField, setDraftField] = useState(searchField);
   const [columnPreferences, setColumnPreferences] = useState({});
   const [fieldFolders, setFieldFolders] = useState({});
   const [notice, setNotice] = useState('');
   const [showExport, setShowExport] = useState(false);
-  const currentSearch = search?.folder === folder ? search : null;
-  const draft = currentSearch?.draft ?? '';
-  const term = currentSearch?.term ?? '';
-  const searchField = currentSearch?.field ?? '';
   const number = Number(params.get('offset'));
   const folderOffset = Number.isInteger(number) && number >= 0 && number <= 1_000_000 ? number : 0;
-  const offset = term ? currentSearch.offset ?? 0 : folderOffset;
+  const offset = search?.offset ?? folderOffset;
   const sort = params.get('sort') === 'oldest' ? 'oldest' : 'newest';
   const daysFilter = historyOptions.includes(params.get('days')) ? params.get('days') : '';
   const delivery = deliveryOptions.includes(params.get('delivery')) ? params.get('delivery') : '';
   const filtered = Boolean(daysFilter || delivery);
+  const exportFilters = term || filtered || sort === 'oldest' ? {
+    sort, ...(daysFilter && { days: Number(daysFilter) }), ...(delivery && { delivery }),
+    ...(term && { q: term, ...(searchField && { field: searchField }) }),
+  } : undefined;
   const query = new URLSearchParams({ folder, offset });
   if (sort === 'oldest') query.set('sort', sort);
   if (daysFilter) query.set('days', daysFilter);
@@ -678,11 +716,12 @@ export default function FormInbox({ form, session, onChanged }) {
   const path = `/forms/${form.id}/submissions`;
   const searchRequest = useMemo(() => term ? { method: 'POST', body: {
     q: term, field: searchField || undefined, folder, offset, sort, days: daysFilter || undefined, delivery: delivery || undefined,
-  } } : undefined, [term, searchField, folder, offset, sort, daysFilter, delivery, session.workspace.id]);
+  } } : undefined, [term, searchField, folder, offset, sort, daysFilter, delivery, inboxScope]);
   const { data, loading, error, reload } = useProductResource(
-    searchRequest ? `${path}/search` : `${path}?${query}`, searchRequest ?? session.workspace.id, 0, searchRequest,
+    searchRequest ? `${path}/search` : `${path}?${query}`, searchRequest ?? inboxScope, 0, searchRequest,
   );
-  const catalog = useProductResource(fieldFolders[folder] ? `${path}/export-fields?folder=${folder}` : null, session.workspace.id);
+  const catalog = useProductResource(fieldFolders[folder]
+    ? `${path}/export-fields?${new URLSearchParams({ folder, workspace: workspaceId })}` : null, workspaceId);
   const items = data?.submissions || [];
   const pageFields = inboxColumns(items);
   const catalogFields = (catalog.data?.columns || []).filter(column => column.id.startsWith('field:')).map(column => column.label);
@@ -699,15 +738,29 @@ export default function FormInbox({ form, session, onChanged }) {
     : preference.selected ?? [submittedColumn.id, ...pageFields.slice(0, 5).map(key => `field:${key}`)];
   const visibleColumns = available.filter(column => selectedColumns.includes(column.id));
   const visibleIds = visibleColumns.map(column => column.id);
-  const searchFields = [...new Set([...fields, ...(searchField ? [searchField] : [])])].sort((a, b) => a.localeCompare(b));
+  const searchFields = [...new Set([...fields, ...(draftField ? [draftField] : [])])].sort((a, b) => a.localeCompare(b));
   const canManage = session.workspace.canManageForms;
 
   useEffect(() => {
-    setSearch(null);
+    setDraft(term);
+    setDraftField(searchField);
+  }, [folder, term, searchField]);
+
+  useEffect(() => {
     setNotice('');
   }, [folder]);
 
-  function updateQuery(id, nextFolder, nextOffset, replace = false) {
+  function setInboxLocation(next, { search: nextSearch, openedFromList = false, replace = false } = {}) {
+    next.set('workspace', workspaceId);
+    setParams(next, { replace, preventScrollReset: true, state: nextSearch || openedFromList ? {
+      submissionInboxView: {
+        formId: form.id, workspaceId, userId, folder: next.get('folder') === 'spam' ? 'spam' : 'inbox',
+        search: nextSearch, openedFromList,
+      },
+    } : null });
+  }
+
+  function updateQuery(id, nextFolder, nextOffset, options) {
     const next = new URLSearchParams(params);
     if (id) next.set('submission', id);
     else next.delete('submission');
@@ -717,17 +770,15 @@ export default function FormInbox({ form, session, onChanged }) {
       next.delete('delivery');
       next.delete('days');
     }
-    if (term && nextFolder === folder) {
-      if (nextOffset !== offset) setSearch(current => ({ ...current, offset: nextOffset }));
-      next.delete('offset');
-    } else if (nextOffset) next.set('offset', String(nextOffset));
+    const nextSearch = search && nextFolder === folder ? { ...search, offset: nextOffset } : undefined;
+    if (!nextSearch && nextOffset) next.set('offset', String(nextOffset));
     else next.delete('offset');
-    if (next.toString() !== params.toString()) setParams(next, { replace, state: id ? { openedFromSubmissionList: true } : null });
+    setInboxLocation(next, { ...options, search: nextSearch });
   }
 
   function closeDetail() {
-    if (locationState?.openedFromSubmissionList) navigate(-1);
-    else updateQuery(null, folder, offset, true);
+    if (view?.openedFromList) navigate(-1);
+    else updateQuery(null, folder, offset, { replace: true });
   }
 
   function setOffset(nextOffset) {
@@ -738,23 +789,26 @@ export default function FormInbox({ form, session, onChanged }) {
     if (id !== folder) updateQuery(null, id, 0);
   }
 
-  function updateFilters(changes) {
+  function updateFilters(changes, nextSearch = search) {
     const next = new URLSearchParams(params);
     next.delete('offset');
     next.delete('submission');
-    if (term && offset) setSearch(current => ({ ...current, offset: 0 }));
     for (const [key, value] of Object.entries(changes)) {
       if (value) next.set(key, value);
       else next.delete(key);
     }
-    if (next.toString() !== params.toString()) setParams(next, { preventScrollReset: true });
+    setInboxLocation(next, { search: nextSearch && { ...nextSearch, offset: 0 } });
   }
 
-  function applySearch(value, field = searchField) {
+  function applySearch(value, field = draftField) {
     const nextTerm = value.trim();
-    setSearch({ folder, draft: value, term: nextTerm, field, offset: 0 });
-    if (nextTerm === term && field === searchField && offset === 0 && !active && nextTerm) reload();
-    updateFilters({});
+    setDraft(nextTerm);
+    setDraftField(field);
+    if (nextTerm === term && (!nextTerm || field === searchField) && offset === 0 && !active) {
+      if (nextTerm) reload();
+      return;
+    }
+    updateFilters({}, nextTerm ? { term: nextTerm, field } : null);
   }
 
   function loadFields() {
@@ -804,7 +858,7 @@ export default function FormInbox({ form, session, onChanged }) {
 
   function changed(message) {
     const reflow = offset > 0 && items.length === 1;
-    updateQuery(null, folder, reflow ? Math.max(0, offset - data.limit) : offset, true);
+    updateQuery(null, folder, reflow ? Math.max(0, offset - data.limit) : offset, { replace: true });
     if (!reflow) reload();
     if (fieldFolders[folder]) catalog.reload();
     setNotice(message);
@@ -829,11 +883,11 @@ export default function FormInbox({ form, session, onChanged }) {
             {data && <p>{data.total.toLocaleString()} {term ? 'matching ' : ''}{label} <span aria-hidden="true">·</span> <ProviderLink to="/docs/submissions-api">Use the API</ProviderLink></p>}
             <form className="inbox-search" role="search" onSubmit={event => { event.preventDefault(); applySearch(draft); }}>
               <label className="product-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Search submissions"
-                value={draft} maxLength={120} onFocus={loadFields} onChange={event => setSearch({ folder, draft: event.target.value, term, field: searchField, offset })} placeholder="Search this folder" /></label>
+                value={draft} maxLength={120} autoComplete="off" onFocus={loadFields} onChange={event => setDraft(event.target.value)} placeholder="Search this folder" /></label>
               <label className="inbox-search-scope"><span>Search in</span>
-                <SelectField value={searchField} onFocus={loadFields} onValueChange={field => {
-                  setSearch({ folder, draft, term, field, offset: 0 });
-                  if (term) updateFilters({});
+                <SelectField value={draftField} onFocus={loadFields} onValueChange={field => {
+                  setDraftField(field);
+                  if (search && draft.trim() === term) updateFilters({}, { ...search, field });
                 }} options={[{ value: '', label: 'All fields' }, ...searchFields.map(field => ({ value: field, label: field }))]} />
               </label>
               <ProductButton type="submit" styleType="secondary" disabled={!draft.trim() && !term}>Search</ProductButton>
@@ -846,7 +900,7 @@ export default function FormInbox({ form, session, onChanged }) {
             <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={!data?.folderTotal} onClick={() => setShowExport(true)}>
               <Download size={16} aria-hidden="true" /> Export
             </ProductButton>
-            <SubmissionCsvForm key={`quick-export-${folder}`} form={form} folder={folder} className="inbox-quick-export" label="CSV export">
+            <SubmissionCsvForm key={`quick-export-${folder}`} form={form} workspaceId={workspaceId} folder={folder} className="inbox-quick-export" label="CSV export">
               {downloadError => <>
                 {downloadError?.status === 401
                   ? <ProductButton styleType="secondary" onClick={signInForExport}>Sign in to export</ProductButton>
@@ -881,7 +935,7 @@ export default function FormInbox({ form, session, onChanged }) {
           : <ProductEmpty icon={Inbox} heading="No submissions yet" action={<ProductLink styleType="secondary" to={`/app/forms/${form.id}`}>Open form setup</ProductLink>}>Send a test message or connect your website to see entries here.</ProductEmpty>
         )}
         {items.length > 0 && <SubmissionTable key={`table-${folder}`} items={items} columns={visibleColumns} widths={preference.widths} sort={preference.sort} onSort={sortPage}
-          onResize={resizeColumn} onMove={moveColumn} onSelect={id => updateQuery(id, folder, offset)} />}
+          onResize={resizeColumn} onMove={moveColumn} onSelect={id => updateQuery(id, folder, offset, { openedFromList: true })} />}
         {data?.total > data?.limit && items.length > 0 && (
           <div className="product-pagination" aria-label="Submission pages">
             <p>{offset + 1}–{offset + items.length} of {data.total}</p>
@@ -895,9 +949,12 @@ export default function FormInbox({ form, session, onChanged }) {
           {canUpgradeHistory && <UpgradeFeatureButton feature={folder === 'spam' ? 'spam-history' : 'submission-history'} styleType="text">Explore longer history</UpgradeFeatureButton>}
         </div>}
       </div>
-      {active && <SubmissionDialog key={active} form={form} id={active} workspaceId={session.workspace.id} canManage={canManage}
+      {active && <SubmissionDialog key={active} form={form} id={active} workspaceId={workspaceId} canManage={canManage}
+        linkedFolder={view?.openedFromList ? undefined : folder}
+        onFolderResolved={resolved => updateQuery(active, resolved, 0, { replace: true })}
         onClose={closeDetail} onChanged={changed} onDeliverySettled={reload} />}
-      {showExport && <SubmissionExport key={`export-${folder}`} form={form} folder={folder} onClose={() => setShowExport(false)} />}
+      {showExport && <SubmissionExport key={`export-${folder}`} form={form} workspaceId={workspaceId} folder={folder} filters={exportFilters}
+        matchingCount={data?.total ?? 0} folderCount={data?.folderTotal ?? 0} tableColumns={visibleColumns} onClose={() => setShowExport(false)} />}
     </section>
   );
 }

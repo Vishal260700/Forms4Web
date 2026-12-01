@@ -1,4 +1,4 @@
-import { KeyRound, Plus, Sparkles } from 'lucide-react';
+import { Ban, KeyRound, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
@@ -15,7 +15,8 @@ const serverScope = { id: 'submissions:server', title: 'Server-only submissions'
 
 function RevokeKey({ apiKey, onChanged }) {
   const action = useProductAction();
-  return <ProductConfirm title={`Revoke ${apiKey.name}?`} description="Requests using this key will stop working immediately." confirmText="Revoke key" error={action.error} busy={action.busy} onConfirm={() => action.run(async () => {
+  return <ProductConfirm title={`Revoke ${apiKey.name}?`} description="Requests using this key will stop working immediately." confirmText="Revoke key"
+    triggerIcon={Ban} triggerLabel={`Revoke ${apiKey.name}`} error={action.error} busy={action.busy} onConfirm={() => action.run(async () => {
     await productApi(`/workspace/api-keys/${encodeURIComponent(apiKey.id)}`, { method: 'DELETE' });
     onChanged();
   })} />;
@@ -117,12 +118,11 @@ export default function WorkspaceApiKeys({ session }) {
             {keys.data && <p>{availableKeys.length} active {availableKeys.length === 1 ? 'key' : 'keys'} · {availableKeys.length + revokedKeys.length} total</p>}
           </div>
           <div className="product-key-actions">
-            {!paid && <UpgradeFeatureButton feature="api-keys" renderTrigger={open => (
-              <button type="button" className="product-pill" aria-haspopup="dialog" onClick={open}>
-                <Sparkles size={13} aria-hidden="true" /> Upgrade
-              </button>
-            )} />}
-            <ProductButton aria-haspopup="dialog" disabled={!canCreate} onClick={() => setCreating(true)}><Plus size={17} aria-hidden="true" /> New API key</ProductButton>
+            {paid ? (
+              <ProductButton aria-haspopup="dialog" disabled={!canCreate} onClick={() => setCreating(true)}><Plus size={17} aria-hidden="true" /> New API key</ProductButton>
+            ) : (
+              <UpgradeFeatureButton feature="api-keys" styleType="primary"><Plus size={17} aria-hidden="true" /> New API key</UpgradeFeatureButton>
+            )}
           </div>
         </div>
         {keys.loading && <ProductLoading label="Loading keys…" />}

@@ -142,12 +142,50 @@ test("PostgreSQL replicas share admission, analytics, delivery, and retention", 
   const linkedEmailVerifications = await Promise.all(acceptedLinks.map(({ data, replica, alias }) =>
     replica.call(linkedEmailPath + "/verify", { json: { email: alias, code: data.devCode } })));
   assert.deepEqual(linkedEmailVerifications.map(request => request.status), [200, 200]);
+  const oldAddress = linkedEmailSummary.data.pending[0];
+  const staleRemoval = await second.call(linkedEmailPath, {
+    method: "DELETE", json: { email: oldAddress.email, revision: oldAddress.removalRevision },
+  });
+  assert.equal(staleRemoval.status, 409);
   assert.equal((await first.call(linkedEmailPath)).data.addresses.length, 3);
-  await db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?").run(workspaceId);
-  const created = await first.call("/forms", { json: { name: "Concurrent form" } });
+  const readPlan = () => db.prepare("SELECT plan FROM workspaces WHERE id = ?").get(workspaceId);
+  await first.store.transaction(async () => {
+    assert.equal((await readPlan()).plan, "free");
+    await second.store.db.prepare("UPDATE workspaces SET plan = 'pro' WHERE id = ?").run(workspaceId);
+    assert.equal((await readPlan()).plan, "free");
+  }, { readOnly: true });
+  const dashboard = await first.call("/dashboard?include=overview&workspace=" + workspaceId);
+  assert.equal(dashboard.status, 200);
+  assert.equal(dashboard.data.usage.limit, 10000);
+  assert.equal(dashboard.data.formCount, 0);
+  const teamInvite = await first.call("/workspace/invitations", {
+    json: { email: "postgres-invitee@example.test", access: "edit" },
+  });
+  assert.equal(teamInvite.status, 201);
+  const priorInvite = teamInvite.data.invitation;
+  const invitePath = "/workspace/invitations/" + priorInvite.id;
+  const resends = await Promise.all([first, second].map(replica => replica.call(invitePath + "/resend", {
+    json: { revision: priorInvite.revision },
+  })));
+  assert.deepEqual(resends.map(result => result.status).sort(), [201, 409]);
+  const renewedInvite = resends.find(result => result.status === 201).data.invitation;
+  const staleCancel = await second.call(invitePath, { method: "DELETE", json: { revision: priorInvite.revision } });
+  assert.equal(staleCancel.status, 409);
+  assert.deepEqual((await first.call("/workspace/members")).data.invitations, [renewedInvite]);
+  assert.equal((await second.call(invitePath, { method: "DELETE", json: { revision: renewedInvite.revision } })).status, 200);
+  const createRequest = { name: "Concurrent form", workspace: workspaceId, requestId: randomUUID() };
+  const [created, repeatedCreate] = await Promise.all([first, second].map(replica => replica.call("/forms", { json: createRequest })));
   assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(repeatedCreate.status, 201, JSON.stringify(repeatedCreate.data));
+  assert.equal(repeatedCreate.data.form.id, created.data.form.id);
   const { id: formId, accessKey } = created.data.form;
   const formPath = "/forms/" + formId;
+  const secondForm = await second.call("/forms", { json: { name: "Second workspace form" } });
+  assert.equal(secondForm.status, 201);
+  const otherFormId = secondForm.data.form.id;
+  const reordered = await first.call(formPath + "/reorder", { json: { relativeTo: otherFormId, placement: "before" } });
+  assert.equal(reordered.status, 200, JSON.stringify(reordered.data));
+  assert.deepEqual((await second.call("/forms")).data.forms.map(form => form.id), [formId, otherFormId]);
   const submitPath = "/submit/" + accessKey;
   const destination = await second.call(formPath + "/integrations", {
     json: { name: "Test receiver", format: "json", url: "https://receiver.example.test/forms" },

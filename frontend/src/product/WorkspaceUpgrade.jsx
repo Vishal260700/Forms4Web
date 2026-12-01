@@ -1,5 +1,5 @@
 import { ArrowRight, Check, Crown } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { planName, planPrice, plans, starterApplicationHref } from '../content/plans';
 import { checkoutSubtotal, formatBillingAmount } from './billing-money';
 import { ProductButton, ProductLink, ProductLoading, ProductNotice } from './components';
@@ -8,6 +8,7 @@ import { UserJotButton } from './WorkspaceUserJot';
 import './workspace-settings.css';
 
 const descriptions = {
+  airtable: ['Airtable delivery', 'Save each submission as a record in an Airtable table.'],
   'api-keys': ['Submissions API', 'Use scoped API keys to read form and submission data from your own services.'],
   attachments: ['File attachments', 'Accept files through your form and review them alongside each submission.'],
   autoresponder: ['Automatic replies', 'Send a custom email to people after they submit your form.'],
@@ -26,6 +27,7 @@ const descriptions = {
   slack: ['Slack delivery', 'Post a notification in your Slack channel for each submission.'],
   'spam-history': ['Longer spam history', 'See up to 30 days of flagged submissions with a paid plan.'],
   'submission-history': ['Longer submission history', 'Get a longer window to review and export entries from your forms.'],
+  'submission-limit': ['More monthly submissions', 'Compare plans with a higher monthly submission allowance.'],
   team: ['Team access', 'Invite colleagues to view submissions or help manage this workspace’s forms.'],
   telegram: ['Telegram delivery', 'Forward submissions to a Telegram chat or group.'],
   webhooks: ['Signed webhooks', 'Send submission data to an endpoint you control.'],
@@ -47,8 +49,13 @@ function FeatureBenefits({ plan }) {
   );
 }
 
+export function UpgradeBadge({ id }) {
+  return <span className="product-upgrade-badge" id={id}><Crown size={11} aria-hidden="true" />Upgrade</span>;
+}
+
 export function UpgradeFeatureButton({ feature, title, description, children = 'Explore plans', styleType = 'secondary', className = '', renderTrigger }) {
   const [open, setOpen] = useState(false);
+  const badge = useId();
   const [featureTitle, featureDescription] = descriptions[feature] ?? ['Plan upgrade', 'Compare plans to find the allowance and tools your workspace needs.'];
   const pro = plans.find(plan => plan.id === 'pro');
   const target = new URLSearchParams({ upgrade: 'true', ...(feature ? { feature } : {}) });
@@ -56,9 +63,12 @@ export function UpgradeFeatureButton({ feature, title, description, children = '
 
   return (
     <>
-      {renderTrigger ? renderTrigger(showUpgrade) : (
-        <ProductButton aria-haspopup="dialog" styleType={styleType} className={className} onClick={showUpgrade}>{children}</ProductButton>
-      )}
+      <span className="product-upgrade-anchor product-upgrade-trigger">
+        {renderTrigger ? renderTrigger(showUpgrade, badge) : (
+          <ProductButton aria-haspopup="dialog" aria-describedby={badge} styleType={styleType} className={className} onClick={showUpgrade}>{children}</ProductButton>
+        )}
+        <UpgradeBadge id={badge} />
+      </span>
       {open && (
         <WorkspaceDialog title={title ?? featureTitle} description={description ?? featureDescription} onClose={() => setOpen(false)}>
           {close => (
@@ -109,7 +119,7 @@ export function UpgradePlansDialog({ workspace, feature, interval, onInterval, s
       title="Upgrade your plan"
       description={featureDescription ?? 'Choose the submission allowance and features your workspace needs.'}
       onClose={onClose}
-      wide
+      size="wide"
       busy={busy}
     >
       {close => (

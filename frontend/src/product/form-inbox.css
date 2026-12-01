@@ -107,6 +107,11 @@
 .inbox-detail .product-actions { margin-top: .95rem; }
 .inbox-export-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
 .inbox-export-fields legend { margin-bottom: .5rem; font-size: .9rem; font-weight: 750; }
+.inbox-export-fields + .inbox-export-fields { margin-top: 1rem; }
+.inbox-export-scopes { display: grid; gap: .35rem; margin-bottom: .45rem; font-size: .85rem; }
+.inbox-export-scopes label { display: flex; align-items: baseline; gap: .45rem; }
+.inbox-export-scopes input { flex-shrink: 0; accent-color: var(--product-accent); }
+.inbox-export-table-columns { margin-bottom: .3rem; }
 .inbox-export-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .32rem; max-height: 16rem; overflow: auto; }
 .inbox-export-options label {
   display: flex;

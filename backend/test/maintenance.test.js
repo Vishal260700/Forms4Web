@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import express from "express";
 import { purgeAccountDeletions } from "../src/account-security.js";
+import { expiredInvitationRetention } from "../src/config.js";
 import { createMaintenance } from "../src/maintenance.js";
 import { createOperations } from "../src/operations.js";
 import { runtimeSqliteStore } from "../src/runtime-store.js";
@@ -39,12 +40,16 @@ test("cleanup bounds independent expiry batches and reports progress", async t =
   insertCode.run("live@example.test", fixedTime + 1);
   insertReceipt.run("expired", fixedTime);
   insertReceipt.run("live", fixedTime + 1);
+  const invite = db.prepare("INSERT INTO invitations (id, workspace, email, expires_at) VALUES (?, 'workspace', ?, ?)");
+  invite.run("past-retention", "past@example.test", fixedTime - expiredInvitationRetention);
+  invite.run("recently-expired", "recent@example.test", fixedTime - expiredInvitationRetention + 1);
 
   const worker = createMaintenance(runtimeSqliteStore(store), idleDispatch, { clock: () => fixedTime });
   assert.equal(await worker.run(), true);
   assert.equal(db.prepare("SELECT count(*) AS count FROM codes").get().count, 2);
   assert.equal(db.prepare("SELECT count(*) AS count FROM submissions").get().count, 2);
   assert.equal(db.prepare("SELECT key_digest FROM submission_receipts").get().key_digest, "live");
+  assert.deepEqual(db.prepare("SELECT id FROM invitations").all().map(row => row.id), ["recently-expired"]);
   assert.equal(await worker.run(), false);
   assert.equal(db.prepare("SELECT email FROM codes").get().email, "live@example.test");
   assert.equal(db.prepare("SELECT id FROM submissions").get().id, "live");

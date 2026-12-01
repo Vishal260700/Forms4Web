@@ -1,8 +1,8 @@
-import { ChevronLeft, ChevronRight, Copy, Ellipsis, Pencil, Plus, RefreshCw, Search, Trash2, UserCheck, UserMinus } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Copy, Pencil, Plus, RefreshCw, Search, Trash2, UserCheck, UserMinus } from 'lucide-react';
+import { useState } from 'react';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
-import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { ProductButton, ProductIconButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './workspace-team.css';
@@ -14,7 +14,7 @@ const deliveryLabels = {
   failed: 'Email could not be sent',
   captured: 'Link ready',
 };
-const statusLabels = { active: 'Active', inactive: 'Inactive', pending: 'Pending invite' };
+const statusLabels = { active: 'Active', inactive: 'Inactive', pending: 'Pending invite', expired: 'Expired invite' };
 
 function accessLabel(access) {
   return access === 'edit' ? 'Form editor' : 'View only';
@@ -62,60 +62,58 @@ function TeamEditor({ member, editorAvailable, onChanged, onClose }) {
   </WorkspaceDialog>;
 }
 
-function ConfirmRemoval({ row, onChanged, onClose }) {
+function ConfirmRemoval({ row, onChanged, onStale, onClose }) {
   const { busy, error, run } = useProductAction();
-  const pending = row.status === 'pending';
-  const collection = pending ? 'invitations' : 'members';
+  const isInvitation = row.status === 'pending' || row.status === 'expired';
+  const collection = isInvitation ? 'invitations' : 'members';
 
-  return <WorkspaceDialog title={pending ? 'Cancel this invitation?' : 'Remove this member?'}
-    description={pending ? `${row.email} will need a new invitation to join.` : `${row.email} will need a new invitation to regain access.`}
-    busy={busy} onClose={onClose}>
+  return <WorkspaceDialog title={isInvitation ? 'Cancel this invitation?' : 'Remove this member?'}
+    description={isInvitation ? `${row.email} will need a new invitation to join.` : `${row.email} will need a new invitation to regain access.`}
+    size="compact" danger busy={busy} onClose={onClose}>
     {close => <>
       <ProductNotice error={error} />
       <div className="product-actions">
         <ProductButton styleType="secondary" disabled={busy} onClick={close} data-initial-focus>Go back</ProductButton>
         <ProductButton styleType="danger" disabled={busy} onClick={() => void run(async () => {
-          await productApi(`/workspace/${collection}/${encodeURIComponent(row.id)}`, { method: 'DELETE' });
-          onChanged(pending ? `Invitation canceled for ${row.email}.` : `Removed ${row.email} from the workspace.`);
+          try {
+            await productApi(`/workspace/${collection}/${encodeURIComponent(row.id)}`, {
+              method: 'DELETE',
+              body: isInvitation ? { revision: row.revision } : undefined,
+            });
+          } catch (failure) {
+            if (!isInvitation || ![404, 409].includes(failure.status)) throw failure;
+            onStale(failure);
+            close();
+            return;
+          }
+          onChanged(isInvitation ? `Invitation canceled for ${row.email}.` : `Removed ${row.email} from the workspace.`);
           close();
-        })}>{pending ? 'Cancel invitation' : 'Remove member'}</ProductButton>
+        })}>{isInvitation ? 'Cancel invitation' : 'Remove member'}</ProductButton>
       </div>
     </>}
   </WorkspaceDialog>;
 }
 
-function positionActions(trigger, menu) {
-  const { top, right, bottom } = trigger.getBoundingClientRect();
-  const below = window.innerHeight - bottom;
-  const above = below < 152 && top > below;
-  Object.assign(menu.style, {
-    top: above ? 'auto' : `${bottom + 4}px`,
-    bottom: above ? `${window.innerHeight - top + 4}px` : 'auto',
-    maxHeight: `${(above ? top : below) - 12}px`,
-  });
-  menu.style.setProperty('--team-action-right', `${window.innerWidth - right}px`);
+function InvitationLinkDialog({ row, onClose }) {
+  return <WorkspaceDialog title="Copy invitation link" description={row.email} onClose={onClose}>
+    {close => <>
+      <div className="product-fields">
+        <label>Invitation link
+          <input readOnly value={row.url} onFocus={event => event.currentTarget.select()} data-initial-focus />
+        </label>
+      </div>
+      <div className="product-actions"><ProductButton styleType="secondary" onClick={close}>Close</ProductButton></div>
+    </>}
+  </WorkspaceDialog>;
 }
 
 function RowActions({ email, actions, busy }) {
-  const controls = useId();
-  const menu = useRef(null);
-
-  return <>
-    <button type="button" className="product-icon-button team-actions-trigger" aria-label={`Actions for ${email}`}
-      disabled={busy} popoverTarget={controls} onClick={event => {
-        event.currentTarget.focus({ preventScroll: true });
-        positionActions(event.currentTarget, menu.current);
-      }}><Ellipsis size={20} aria-hidden="true" /></button>
-    <div id={controls} className="team-action-popover" ref={menu} popover="auto" role="group" aria-label={`Actions for ${email}`}
-      onToggle={event => {
-        if (event.currentTarget.matches(':popover-open')) event.currentTarget.querySelector('button:enabled')?.focus({ preventScroll: true });
-      }}>
-      {actions.map(({ label, icon: Icon, select, danger, disabled }) => (
-        <button key={label} type="button" className="product-nav-link" data-danger={danger || undefined} disabled={disabled || busy}
-          onClick={() => { menu.current.hidePopover(); select(); }}><Icon size={16} aria-hidden="true" />{label}</button>
-      ))}
-    </div>
-  </>;
+  return <div className="product-row-actions" role="group" aria-label={`Actions for ${email}`}>
+    {actions.map(({ label, icon, select, danger, disabled, opensDialog }) => (
+      <ProductIconButton key={label} icon={icon} label={`${label} (${email})`} danger={danger}
+        aria-haspopup={opensDialog ? 'dialog' : undefined} disabled={disabled || busy} onClick={select} />
+    ))}
+  </div>;
 }
 
 export default function TeamPage({ session }) {
@@ -123,10 +121,10 @@ export default function TeamPage({ session }) {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [notice, setNotice] = useState('');
+  const [staleError, setStaleError] = useState(null);
   const [dialog, setDialog] = useState(null);
   const action = useProductAction();
   const resource = useProductResource('/workspace/members', workspace.id, 10_000);
-  const table = useRef(null);
   const displayDate = useProductDate();
   const canManage = workspace.role === 'owner';
   const canInvite = canManage && session.capabilities?.team;
@@ -134,13 +132,14 @@ export default function TeamPage({ session }) {
   const invitations = resource.data?.invitations ?? [];
   const activeCount = members.filter(member => member.status !== 'inactive').length;
   const nonOwnerCount = members.filter(member => member.role !== 'owner' && member.status !== 'inactive').length;
-  const usedSeats = nonOwnerCount + invitations.length;
+  const pendingCount = invitations.filter(invitation => !invitation.expired).length;
+  const usedSeats = nonOwnerCount + pendingCount;
   const seatLimit = Math.max(0, workspace.memberLimit - (activeCount - nonOwnerCount));
-  const hasOpenSeat = activeCount + invitations.length < workspace.memberLimit;
+  const hasOpenSeat = activeCount + pendingCount < workspace.memberLimit;
   const editorAvailable = canInvite && activeCount <= workspace.memberLimit;
   const rows = [
     ...members.map(member => ({ ...member, status: member.status ?? 'active' })),
-    ...invitations.map(invitation => ({ ...invitation, status: 'pending' })),
+    ...invitations.map(invitation => ({ ...invitation, status: invitation.expired ? 'expired' : 'pending' })),
   ];
   const query = search.trim().toLowerCase();
   const matches = rows.filter(row => row.email.toLowerCase().includes(query));
@@ -148,62 +147,59 @@ export default function TeamPage({ session }) {
   const currentPage = Math.min(page, pages);
   const start = (currentPage - 1) * pageSize;
 
-  useEffect(() => {
-    function alignOnMove(event) {
-      const open = table.current?.querySelector('.team-action-popover:popover-open');
-      if (!open || (event.target instanceof Node && open.contains(event.target))) return;
-      const trigger = open.parentElement.querySelector('.team-actions-trigger');
-      const { top, bottom, left, right } = trigger.getBoundingClientRect();
-      if (bottom <= 0 || top >= window.innerHeight || right <= 0 || left >= window.innerWidth) open.hidePopover();
-      else positionActions(trigger, open);
-    }
-    document.addEventListener('scroll', alignOnMove, true);
-    window.addEventListener('resize', alignOnMove);
-    return () => {
-      document.removeEventListener('scroll', alignOnMove, true);
-      window.removeEventListener('resize', alignOnMove);
-    };
-  }, []);
-
   function changed(message) {
+    setStaleError(null);
     setNotice(message);
     resource.reload();
   }
 
   function openDialog(next) {
     setNotice('');
+    setStaleError(null);
     action.clearError();
     setDialog(next);
   }
 
   function update(operation) {
     setNotice('');
+    setStaleError(null);
     void action.run(operation);
   }
 
   function actionsFor(row) {
     const cancel = () => openDialog({ kind: 'remove', row });
-    if (row.status === 'pending') {
+    if (row.status === 'pending' || row.status === 'expired') {
       return [
-        { label: 'Copy invitation link', icon: Copy, select: () => update(async () => {
-          await navigator.clipboard.writeText(row.url);
-          setNotice('Invitation link copied.');
-        }) },
-        { label: 'Resend invitation', icon: RefreshCw, disabled: row.delivery === 'queued', select: () => update(async () => {
-          await productApi('/workspace/invitations', { method: 'POST', body: { email: row.email, access: row.access } });
-          changed(`Invitation renewed for ${row.email}.`);
-        }) },
-        { label: 'Cancel invitation', icon: Trash2, danger: true, select: cancel },
+        ...(row.url ? [{ label: 'Copy invitation link', icon: Copy, select: () => update(async () => {
+          try {
+            await navigator.clipboard.writeText(row.url);
+            setNotice('Invitation link copied.');
+          } catch {
+            openDialog({ kind: 'link', row });
+          }
+        }) }] : []),
+        { label: 'Resend invitation', icon: RefreshCw,
+          disabled: !canInvite || (row.expired ? !hasOpenSeat : row.delivery === 'queued'),
+          select: () => update(async () => {
+            try {
+              await productApi(`/workspace/invitations/${encodeURIComponent(row.id)}/resend`, { method: 'POST', body: { revision: row.revision } });
+            } catch (failure) {
+              if ([404, 409].includes(failure.status)) resource.reload();
+              throw failure;
+            }
+            changed(`Invitation email queued for ${row.email}.`);
+          }) },
+        { label: 'Cancel invitation', icon: Trash2, danger: true, opensDialog: true, select: cancel },
       ];
     }
     const activate = row.status === 'inactive';
     return [
-      ...(editorAvailable || row.access === 'edit' ? [{ label: 'Change access', icon: Pencil, select: () => openDialog({ kind: 'access', row }) }] : []),
+      ...(editorAvailable || row.access === 'edit' ? [{ label: 'Change access', icon: Pencil, opensDialog: true, select: () => openDialog({ kind: 'access', row }) }] : []),
       { label: activate ? 'Activate member' : 'Deactivate member', icon: activate ? UserCheck : UserMinus, select: () => update(async () => {
         await productApi(`/workspace/members/${encodeURIComponent(row.id)}/activation`, { method: 'PUT', body: { active: activate } });
         changed(`${activate ? 'Activated' : 'Deactivated'} ${row.email}.`);
       }) },
-      { label: 'Remove member', icon: Trash2, danger: true, select: cancel },
+      { label: 'Remove member', icon: Trash2, danger: true, opensDialog: true, select: cancel },
     ];
   }
 
@@ -220,24 +216,25 @@ export default function TeamPage({ session }) {
           {canInvite ? hasOpenSeat
             ? <ProductButton aria-haspopup="dialog" onClick={() => openDialog({ kind: 'invite' })}><Plus size={17} aria-hidden="true" /> Invite member</ProductButton>
             : <ProductLink styleType="secondary" to="/app/billing">Manage seats</ProductLink>
-            : <UpgradeFeatureButton feature="team">Upgrade to invite</UpgradeFeatureButton>}
+            : <UpgradeFeatureButton feature="team" styleType="primary"><Plus size={17} aria-hidden="true" /> Invite member</UpgradeFeatureButton>}
         </div>}
       </div>
       {resource.loading && <ProductLoading label="Loading members…" />}
-      <ProductNotice error={action.error || resource.error}>{notice}</ProductNotice>
+      <ProductNotice error={action.error || staleError || resource.error}>{notice}</ProductNotice>
       {resource.error && <ProductButton styleType="secondary" onClick={resource.reload}>Reload members</ProductButton>}
       {resource.data && <>
-        <div className="workspace-table-wrap" ref={table} role="region" aria-label="Members table" tabIndex={0}>
+        <div className="workspace-table-wrap" role="region" aria-label="Members table" tabIndex={0}>
           <table className="workspace-table team-table" aria-label="Members and pending invitations">
             <thead><tr><th scope="col">Email</th><th scope="col">Access</th><th scope="col">Status</th>{canManage && <th scope="col">Actions</th>}</tr></thead>
             <tbody>
-              {matches.slice(start, start + pageSize).map(row => <tr key={`${row.status === 'pending' ? 'invite' : 'member'}-${row.id}`}>
+              {matches.slice(start, start + pageSize).map(row => <tr key={`${row.status === 'pending' || row.status === 'expired' ? 'invite' : 'member'}-${row.id}`}>
                 <th scope="row">{row.email}{row.id === user.id && <small>You</small>}</th>
                 <td>{row.role === 'owner' ? 'Owner' : accessLabel(row.access)}
                   {row.role !== 'owner' && row.access === 'edit' && row.status === 'active' && !session.capabilities?.team && <small>Editing paused on this plan</small>}
                 </td>
                 <td><span className="product-pill team-member-status" data-status={row.status} data-state={row.status === 'active' ? 'good' : undefined}>{statusLabels[row.status]}</span>
                   {row.status === 'pending' && <small>{deliveryLabels[row.delivery] && <>{deliveryLabels[row.delivery]}<br /></>}Expires {displayDate(row.expiresAt)}</small>}
+                  {row.status === 'expired' && <small>Expired {displayDate(row.expiresAt)}</small>}
                 </td>
                 {canManage && <td>{row.role !== 'owner' && <RowActions email={row.email} actions={actionsFor(row)} busy={action.busy} />}</td>}
               </tr>)}
@@ -252,7 +249,11 @@ export default function TeamPage({ session }) {
         </nav>}
       </>}
     </section>
-    {dialog?.kind === 'remove' && <ConfirmRemoval row={dialog.row} onChanged={changed} onClose={() => setDialog(null)} />}
-    {dialog && dialog.kind !== 'remove' && <TeamEditor member={dialog.row} editorAvailable={editorAvailable} onChanged={changed} onClose={() => setDialog(null)} />}
+    {dialog?.kind === 'remove' && <ConfirmRemoval row={dialog.row} onChanged={changed} onStale={failure => {
+      setStaleError(failure);
+      resource.reload();
+    }} onClose={() => setDialog(null)} />}
+    {dialog?.kind === 'link' && <InvitationLinkDialog row={dialog.row} onClose={() => setDialog(null)} />}
+    {['invite', 'access'].includes(dialog?.kind) && <TeamEditor member={dialog.row} editorAvailable={editorAvailable} onChanged={changed} onClose={() => setDialog(null)} />}
   </>;
 }

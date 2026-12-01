@@ -1,39 +1,54 @@
-import { Plus } from 'lucide-react';
+import { KeyRound, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { planName } from '../content/plans';
 import { productApi, useProductAction, useProductResource } from './api';
-import { ProductButton, ProductConfirm, ProductLoading, ProductNotice, ProductSectionHeader } from './components';
+import { ProductButton, ProductConfirm, ProductIconButton, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './workspace-settings.css';
 
 const addressPath = '/workspace/notification-addresses';
 
+function workspaceAddressPath(workspaceId, suffix = '') {
+  return `${addressPath}${suffix}?${new URLSearchParams({ workspace: workspaceId })}`;
+}
+
 export function useLinkedAddresses(workspaceId) {
-  const resource = useProductResource(workspaceId ? addressPath : null, workspaceId);
+  const resource = useProductResource(workspaceId ? workspaceAddressPath(workspaceId) : null, workspaceId);
   const [snapshot, setSnapshot] = useState(null);
   return {
     ...resource,
     data: snapshot?.workspaceId === workspaceId ? snapshot.data : resource.data,
+    reload() {
+      setSnapshot(null);
+      resource.reload();
+    },
     update: data => setSnapshot({ workspaceId, data }),
   };
 }
 
-function LinkAddressDialog({ pending, onChange, onClose }) {
-  const [email, setEmail] = useState(pending ?? '');
-  const [challenge, setChallenge] = useState(pending ? { email: pending } : null);
+function LinkAddressDialog({ workspaceId, pending, onChange, onClose }) {
+  const [email, setEmail] = useState(pending?.email ?? '');
+  const [challenge, setChallenge] = useState(pending ?? null);
+  const [operation, setOperation] = useState(null);
+  const formatDate = useProductDate();
   const action = useProductAction();
   const codeInput = useRef(null);
   const recipient = challenge?.email;
+  const revision = challenge?.removalRevision;
+  const sending = action.busy && operation === 'request';
+  const verifying = action.busy && operation === 'verify';
 
   useEffect(() => {
     if (recipient) codeInput.current?.focus();
-  }, [recipient]);
+  }, [recipient, revision]);
 
   function requestCode(target) {
+    setOperation('request');
     void action.run(async () => {
-      const { devCode, ...next } = await productApi(`${addressPath}/request`, { method: 'POST', body: { email: target } });
-      setChallenge({ email: target, devCode });
+      const { devCode, ...next } = await productApi(workspaceAddressPath(workspaceId, '/request'), { method: 'POST', body: { email: target } });
+      const activeRequest = next.pending.find(address => address.email === target);
+      setChallenge({ ...activeRequest, email: target, devCode, resent: Boolean(challenge) });
       onChange(next);
     });
   }
@@ -45,8 +60,9 @@ function LinkAddressDialog({ pending, onChange, onClose }) {
       return;
     }
     const code = new FormData(event.currentTarget).get('code');
+    setOperation('verify');
     void action.run(async () => {
-      const next = await productApi(`${addressPath}/verify`, { method: 'POST', body: { email: challenge.email, code } });
+      const next = await productApi(workspaceAddressPath(workspaceId, '/verify'), { method: 'POST', body: { email: challenge.email, code } });
       onChange(next, `${challenge.email} was verified and can now receive submissions.`);
       close();
     });
@@ -63,15 +79,17 @@ function LinkAddressDialog({ pending, onChange, onClose }) {
         <form className="product-fields" onSubmit={event => submit(event, close)}>
           {challenge ? (
             <>
-              <label>Verification code<input ref={codeInput} key="code" name="code" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} data-initial-focus /></label>
+              <label>Verification code<input ref={codeInput} key={revision ?? 'code'} name="code" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} data-initial-focus /></label>
+              {challenge.expiresAt && <p className="product-field-hint">Code expires <time dateTime={challenge.expiresAt}>{formatDate(challenge.expiresAt)}</time>.</p>}
+              {challenge.resent && <p className="product-field-hint" role="status">A new verification code was sent.</p>}
               {challenge.devCode && <p className="product-dev-code">Local development code <strong>{challenge.devCode}</strong></p>}
             </>
           ) : <label>Email address<input key="email" type="email" autoComplete="off" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} placeholder="inbox@example.com" data-initial-focus /></label>}
           <ProductNotice error={action.error} />
           <div className="product-actions">
-            {challenge && <ProductButton styleType="text" className="product-workspace-resend" disabled={action.busy} onClick={() => requestCode(challenge.email)}>Resend code</ProductButton>}
+            {challenge && <ProductButton styleType="text" className="product-workspace-resend" disabled={action.busy} onClick={() => requestCode(challenge.email)}>{sending ? 'Sending…' : 'Resend code'}</ProductButton>}
             <ProductButton styleType="secondary" disabled={action.busy} onClick={close}>Cancel</ProductButton>
-            <ProductButton type="submit" disabled={action.busy}>{action.busy ? (challenge ? 'Verifying…' : 'Sending…') : (challenge ? 'Verify email' : 'Send code')}</ProductButton>
+            <ProductButton type="submit" disabled={action.busy}>{challenge ? verifying ? 'Verifying…' : 'Verify email' : sending ? 'Sending…' : 'Send code'}</ProductButton>
           </div>
         </form>
       )}
@@ -79,22 +97,35 @@ function LinkAddressDialog({ pending, onChange, onClose }) {
   );
 }
 
-function RemoveAddress({ address, pending, onChange }) {
+function RemoveAddress({ workspaceId, address, pending, onChange }) {
   const action = useProductAction();
   const label = pending ? 'Cancel request' : 'Remove email';
+  const path = workspaceAddressPath(workspaceId);
 
   function remove() {
     return action.run(async () => {
-      const next = await productApi(addressPath, { method: 'DELETE', body: { email: address } });
-      onChange(next, pending ? 'Verification request cancelled.' : 'Linked email removed.');
+      const { email, removalRevision: revision } = address;
+      if (!revision) {
+        onChange(await productApi(path), 'Review the current address status and try again.', { restoreFocus: true });
+        return;
+      }
+      try {
+        const next = await productApi(path, { method: 'DELETE', body: { email, revision } });
+        onChange(next, pending ? 'Verification request cancelled.' : 'Linked email removed.');
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        onChange(await productApi(path), error.message, { restoreFocus: true });
+      }
     });
   }
 
   return (
     <ProductConfirm
       title={pending ? 'Cancel email verification?' : 'Remove this linked email?'}
-      description={pending ? `The verification code for ${address} will expire.` : `${address} will stop receiving new and pending submission emails.`}
+      description={pending ? `The verification code for ${address.email} will expire.` : `${address.email} will stop receiving new and pending submission emails.`}
       confirmText={label}
+      triggerIcon={Trash2}
+      triggerLabel={pending ? `Cancel verification for ${address.email}` : `Remove ${address.email}`}
       onConfirm={remove}
       busy={action.busy}
       error={action.error}
@@ -104,16 +135,23 @@ function RemoveAddress({ address, pending, onChange }) {
 
 function LinkedEmailManager({ session, resource, onChange, children }) {
   const canManage = session.workspace.role === 'owner';
+  const workspaceId = session.workspace.id;
   const { data, error, loading, reload } = resource;
   const [dialog, setDialog] = useState(null);
   const [notice, setNotice] = useState('');
+  const tableRegion = useRef(null);
+  const formatDate = useProductDate();
   const linked = data?.addresses.filter(address => !address.member).length ?? 0;
   const occupied = linked + (data?.pending.length ?? 0);
   const full = data && occupied >= data.linkedLimit;
 
-  function changed(next, message = '') {
+  function changed(next, message = '', { restoreFocus = false } = {}) {
     onChange(next);
     setNotice(message);
+    if (restoreFocus) window.requestAnimationFrame(() => {
+      const region = tableRegion.current;
+      if (region && region.ownerDocument.activeElement === region.ownerDocument.body) region.focus({ preventScroll: true });
+    });
   }
 
   const content = <>
@@ -127,21 +165,23 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
     {error && <ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton>}
     {data && (
       <>
-        <div className="workspace-table-wrap" role="region" aria-label="Email table" tabIndex={0}>
+        <div className="workspace-table-wrap" ref={tableRegion} role="region" aria-label="Email table" tabIndex={0}>
           <table className="workspace-table linked-emails-table" aria-label="Recipient addresses">
             <thead><tr><th scope="col">Email</th><th scope="col">Status</th>{canManage && <th scope="col">Actions</th>}</tr></thead>
             <tbody>
               {data.addresses.map(address => <tr key={address.email}>
                 <th scope="row">{address.email}<small>{address.email === data.defaultEmail ? 'Primary email' : address.member ? 'Team member' : 'Linked email'}</small></th>
                 <td><span className="product-pill" data-state="good">Verified</span></td>
-                {canManage && <td>{!address.member && <RemoveAddress address={address.email} onChange={changed} />}</td>}
+                {canManage && <td>{!address.member && <div className="product-row-actions"><RemoveAddress workspaceId={workspaceId} address={address} onChange={changed} /></div>}</td>}
               </tr>)}
               {data.pending.map(address => <tr key={address.email}>
                 <th scope="row">{address.email}</th>
-                <td><span className="product-pill linked-email-pending">Pending verification</span></td>
-                {canManage && <td><div className="product-actions">
-                  <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => setDialog({ email: address.email })}>Enter code</ProductButton>
-                  <RemoveAddress address={address.email} pending onChange={changed} />
+                <td><span className="product-pill linked-email-pending">Pending verification</span>
+                  <small className="linked-email-expiration">Expires <time dateTime={address.expiresAt}>{formatDate(address.expiresAt)}</time></small>
+                </td>
+                {canManage && <td><div className="product-row-actions">
+                  <ProductIconButton icon={KeyRound} label={`Enter verification code for ${address.email}`} aria-haspopup="dialog" onClick={() => setDialog({ pending: address })} />
+                  <RemoveAddress workspaceId={workspaceId} address={address} pending onChange={changed} />
                 </div></td>}
               </tr>)}
               {!data.addresses.length && !data.pending.length && <tr><td className="workspace-table-empty" colSpan={canManage ? 3 : 2}>No recipient addresses.</td></tr>}
@@ -158,7 +198,7 @@ function LinkedEmailManager({ session, resource, onChange, children }) {
 
   return <>
     {children(content)}
-    {dialog && <LinkAddressDialog pending={dialog.email} onChange={changed} onClose={() => setDialog(null)} />}
+    {dialog && <LinkAddressDialog workspaceId={workspaceId} pending={dialog.pending} onChange={changed} onClose={() => setDialog(null)} />}
   </>;
 }
 
@@ -176,12 +216,10 @@ export function LinkedEmailsPage({ session }) {
 
 export function LinkedEmailsDialog({ session, resource, onChange, onClose }) {
   return <LinkedEmailManager session={session} resource={resource} onChange={onChange}>
-    {content => <WorkspaceDialog title="Manage linked emails" onClose={onClose}
-      description="Verify an address to make it available as a recipient for this form.">
-      {close => <>
-        {content}
-        <div className="product-actions linked-emails-dialog-actions"><ProductButton styleType="secondary" onClick={close}>Done</ProductButton></div>
-      </>}
+    {content => <WorkspaceDialog title="Manage linked emails" size="medium" onClose={onClose}
+      description="Verify an address to make it available as a recipient for this form."
+      footer={close => <ProductButton styleType="secondary" onClick={close}>Done</ProductButton>}>
+      {() => content}
     </WorkspaceDialog>}
   </LinkedEmailManager>;
 }

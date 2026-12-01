@@ -91,6 +91,16 @@ export const workspaceIdentitySchema = `
     ON accepted_workspace_invitation_links(expires_at);
 `;
 
+export const formCreationReceiptSchema = `
+  CREATE TABLE IF NOT EXISTS form_creation_receipts (
+    workspace TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL, request_digest TEXT NOT NULL, form_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace, user_id, request_id)
+  );
+  CREATE INDEX IF NOT EXISTS form_creation_receipts_expiry ON form_creation_receipts(expires_at);
+`;
+
 export const applicationSchema = `
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL
@@ -390,6 +400,7 @@ export function openStore(path, encryptionKey) {
   db.exec(applicationSchema);
   db.exec(smtpUsageSchema);
   db.exec(workspaceIdentitySchema);
+  db.exec(formCreationReceiptSchema);
   const schemaVersion = db.prepare("PRAGMA user_version").get().user_version;
   if (schemaVersion < 2) {
     db.exec("BEGIN IMMEDIATE");

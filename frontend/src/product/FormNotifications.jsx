@@ -6,7 +6,7 @@ import NotificationPreview, { FieldTemplateInput } from './NotificationPreview';
 import RecipientPicker from './RecipientPicker';
 import WorkspaceDialog from './WorkspaceDialog';
 import { LinkedEmailsDialog, useLinkedAddresses } from './WorkspaceLinkedEmails';
-import { UpgradeFeatureButton } from './WorkspaceUpgrade';
+import { UpgradeBadge, UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './form-notifications.css';
 
 const exampleHtml = '<h2 style="color:#61378a">{{form.name}}</h2>\n<p>From {field:name}</p>\n<p>{field:message}</p>';
@@ -28,17 +28,23 @@ function NotificationTemplates({ form, layout, canUseProTemplates, onSelect, onC
   const [preview, setPreview] = useState(null);
 
   return <>
-    <WorkspaceDialog title="Choose an email template" description="Preview a layout with sample fields before selecting it." onClose={onClose} wide>
-      {close => <>
+    <WorkspaceDialog title="Choose an email template" description="Preview a layout with sample fields before selecting it." onClose={onClose} size="wide"
+      footer={close => <>
+        <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
+        <ProductButton onClick={() => { onSelect(selected); close(); }}>Use template</ProductButton>
+      </>}>
+      {() => <>
         <fieldset className="form-template-options">
           <legend>Message layout</legend>
           {layouts.map(template => {
             const { id, title, icon: Icon, description, pro } = template;
-            return <div className="form-template-option" key={id}>
+            const locked = pro && !canUseProTemplates;
+            return <div className={`form-template-option${locked ? ' product-upgrade-anchor' : ''}`} key={id}>
+              {locked && <UpgradeBadge />}
               <label>
                 <Icon size={20} aria-hidden="true" />
-                <span><strong>{title}</strong>{pro && <small className="form-template-plan">Pro</small>}<small>{description}</small></span>
-                <input type="radio" name="template-choice" value={id} disabled={pro && !canUseProTemplates} checked={selected === id} onChange={() => setSelected(id)} />
+                <span><strong>{title}</strong><small>{description}</small></span>
+                <input type="radio" name="template-choice" value={id} disabled={locked} checked={selected === id} onChange={() => setSelected(id)} />
               </label>
               <ProductButton styleType="text" aria-haspopup="dialog" aria-label={`Preview ${title} template`} onClick={() => setPreview(template)}>
                 <Eye size={16} aria-hidden="true" /> Preview
@@ -46,11 +52,9 @@ function NotificationTemplates({ form, layout, canUseProTemplates, onSelect, onC
             </div>;
           })}
         </fieldset>
-        <div className="product-actions">
-          {!canUseProTemplates && <UpgradeFeatureButton feature="email-templates" title="Pro email templates" description="Choose from the full gallery or design a custom HTML notification." styleType="text">Explore Pro templates</UpgradeFeatureButton>}
-          <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
-          <ProductButton onClick={() => { onSelect(selected); close(); }}>Use template</ProductButton>
-        </div>
+        {!canUseProTemplates && <div className="product-actions">
+          <UpgradeFeatureButton feature="email-templates" title="Pro email templates" description="Choose from the full gallery or design a custom HTML notification." styleType="text">Explore Pro templates</UpgradeFeatureButton>
+        </div>}
       </>}
     </WorkspaceDialog>
     {preview && <NotificationPreview form={form} template={preview} onClose={() => setPreview(null)} />}

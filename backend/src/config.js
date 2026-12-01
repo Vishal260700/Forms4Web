@@ -3,6 +3,7 @@ import { z } from "zod";
 import { capacityEntries } from "./capacity-catalog.js";
 
 export const day = 86_400_000;
+export const expiredInvitationRetention = 7 * day;
 export const spamHistoryDays = plan => plan === "free" ? 7 : 30;
 export const spamHistoryCutoff = (plan, asOf) => new Date(Date.parse(asOf) - spamHistoryDays(plan) * day).toISOString();
 export const plans = Object.freeze({

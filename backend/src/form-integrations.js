@@ -1,6 +1,7 @@
 import { Router } from "express";
 import ipaddr from "ipaddr.js";
 import { z } from "zod";
+import { createAirtable } from "./airtable.js";
 import { createNotion, normalizeNotionDataSourceId } from "./notion.js";
 import { cleanInline, consume, digest, HttpError, id, nowIso, parse, webUrl } from "./primitives.js";
 
@@ -16,7 +17,17 @@ const protectedWebhookHeaders = new Set([
   "upgrade", "user-agent", "via", "x-http-method", "x-http-method-override", "x-method-override", "x-real-ip", "true-client-ip",
 ]);
 const protectedHeaderPrefixes = /^(?:cf-connecting-|proxy-|sec-|x-forms4web-|x-forwarded-|x-original-|x-rewrite-)/;
-const formats = { json: "JSON webhook", slack: "Slack", discord: "Discord", telegram: "Telegram", notion: "Notion" };
+const formats = { json: "JSON webhook", slack: "Slack", discord: "Discord", telegram: "Telegram", notion: "Notion", airtable: "Airtable" };
+const tokenConnections = new Set(["notion", "airtable"]);
+const columnName = z.string().trim().min(1).max(150);
+const airtableSchema = z.strictObject({
+  token: z.string().trim().regex(/^[A-Za-z0-9._-]{1,512}$/, "Enter a valid Airtable personal access token.").optional(),
+  baseId: z.string().trim().regex(/^app[A-Za-z0-9]{14}$/, "Enter an Airtable base ID.").optional(),
+  tableId: z.string().trim().regex(/^tbl[A-Za-z0-9]{14}$/, "Enter an Airtable table ID.").optional(),
+  submissionColumn: columnName.optional(),
+  responseColumn: columnName.optional(),
+  mappings: z.array(z.strictObject({ source: z.string().trim().min(1).max(100), column: columnName })).max(10).optional(),
+});
 const providerHosts = {
   slack: ["hooks.slack.com", "hooks.slack-gov.com"],
   discord: ["discord.com", "discordapp.com"],
@@ -24,11 +35,12 @@ const providerHosts = {
 };
 const destinationSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
-  format: z.enum(["json", "slack", "discord", "telegram", "notion"]).optional(),
+  format: z.enum(["json", "slack", "discord", "telegram", "notion", "airtable"]).optional(),
   url: z.string().trim().min(1).max(2000).optional(),
   chatId: z.string().trim().max(32).optional(),
   notionToken: z.string().trim().regex(/^[A-Za-z0-9_-]{1,512}$/, "Enter a valid Notion connection token.").optional(),
   notionDataSourceId: z.string().trim().max(36).optional(),
+  airtable: airtableSchema.optional(),
   enabled: z.boolean().optional(),
   payloadFormat: z.enum(["event", "fields"]).optional(),
   headers: z.array(z.strictObject({
@@ -184,9 +196,10 @@ function webhookBody(event, { format, chatId, payloadFormat }) {
   return event;
 }
 
-export function createFormIntegrations(store, telegram, { encryptedStorage, notionFetch } = {}) {
+export function createFormIntegrations(store, telegram, { encryptedStorage, notionFetch, airtableFetch } = {}) {
   const { db, pack, unpack, transaction } = store;
   const notion = createNotion(notionFetch);
+  const airtable = createAirtable(airtableFetch);
   const managedFor = db.prepare("SELECT * FROM form_webhook_destinations WHERE form_id = ? ORDER BY sequence");
   const findForm = db.prepare(`
     SELECT forms.id, forms.workspace, forms.name, forms.settings, workspaces.plan FROM forms
@@ -207,8 +220,8 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
   }
 
   function deliveryRequest(destination, event, signingSecret) {
-    if (destination.format === "notion") {
-      return { notion: { ...destination.notion, event } };
+    if (tokenConnections.has(destination.format)) {
+      return { provider: destination.format, connection: { ...destination[destination.format], event } };
     }
     return { url: deliveryUrl(destination), body: webhookBody(event, destination), eventId: event.id, signingSecret,
       ...(destination.headers && { headers: destination.headers }) };
@@ -269,21 +282,44 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
     return input.notionToken !== undefined || input.notionDataSourceId !== undefined;
   }
 
-  function requireNotionSettings(input) {
+  function inputConnection(input) {
+    if (hasNotionSettings(input) && input.airtable) throw new HttpError(400, "Configure one integration provider at a time.");
+    return input.airtable ? "airtable" : hasNotionSettings(input) ? "notion" : null;
+  }
+
+  function requireConnectionSettings(format, input) {
+    const provider = formats[format];
     if (input.url !== undefined || input.chatId !== undefined || input.payloadFormat !== undefined || input.headers !== undefined) {
-      throw new HttpError(400, "Enter a Notion connection token and data source ID for this destination.");
+      throw new HttpError(400, `Use the ${provider} connection settings for this destination.`);
     }
-    if (!encryptedStorage) throw new HttpError(503, "Notion connections require encrypted storage.");
+    if (!encryptedStorage) throw new HttpError(503, `${provider} connections require encrypted storage.`);
   }
 
   async function validateNotion(form, input, saved) {
-    requireNotionSettings(input);
     const token = input.notionToken ?? saved?.token;
     if (!token) throw new HttpError(400, "Enter your Notion connection token.");
     const dataSourceId = normalizeNotionDataSourceId(input.notionDataSourceId ?? saved?.dataSourceId);
     if (token === saved?.token && dataSourceId === saved.dataSourceId) return null;
     await consume(db, `notion-connection:${form.workspace}`, 15, 60_000);
     return { token, dataSourceId, titlePropertyId: await notion.validate(token, dataSourceId) };
+  }
+
+  async function validateAirtable(form, input, saved) {
+    const { token: suppliedToken, ...changes } = input.airtable ?? {};
+    const token = suppliedToken ?? saved?.token;
+    if (!token) throw new HttpError(400, "Enter your Airtable personal access token.");
+    const selection = { mappings: [], ...saved?.selection, ...changes };
+    if (!selection.baseId || !selection.tableId || !selection.submissionColumn || !selection.responseColumn) {
+      throw new HttpError(400, "Enter the Airtable base, table, submission ID column, and response JSON column.");
+    }
+    if (token === saved?.token && JSON.stringify(selection) === JSON.stringify(saved.selection)) return null;
+    await consume(db, `airtable-connection:${form.workspace}`, 15, 60_000);
+    return airtable.validate(token, selection);
+  }
+
+  function validateConnection(form, format, input, saved) {
+    requireConnectionSettings(format, input);
+    return format === "notion" ? validateNotion(form, input, saved) : validateAirtable(form, input, saved);
   }
 
   async function changingTelegramDestination(form, destinationId) {
@@ -307,6 +343,7 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
         const { id, name, url, format, chatId, enabled, managedBot, chatTitle, chatType, headers, payloadFormat } = destination;
         const common = { id, name, format, enabled, active: enabled && included.has(id) && available(destination) };
         if (format === "notion") return { ...common, hostname: "api.notion.com", dataSourceId: destination.notion.dataSourceId };
+        if (format === "airtable") return { ...common, hostname: "api.airtable.com", airtable: destination.airtable.selection };
         if (managedBot) return { ...common, hostname: "api.telegram.org", managed: true, available: available(destination), chatTitle, chatType };
         return { ...common, hostname: new URL(url).hostname, chatId,
           ...(format === "json" && { payloadFormat: payloadFormat ?? "event" }),
@@ -332,7 +369,7 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
       if (index === -1) throw new HttpError(404, "Integration destination not found.");
       const target = destinations[index];
       if (index >= limit || !target.enabled || !available(target)
-          || (target.format !== "notion" && !unpack(form.settings).webhookSigningSecret)) {
+          || (!tokenConnections.has(target.format) && !unpack(form.settings).webhookSigningSecret)) {
         throw new HttpError(409, "An active integration destination is required.");
       }
       await consume(db, "webhook-test:" + form.workspace, 5, 60_000);
@@ -385,13 +422,13 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
     });
     router.post(route, protectMutation, requireSession, requireFormManager, async (req, res) => {
       const input = parse(destinationSchema.required({ format: true }), req.body);
+      const supplied = inputConnection(input);
+      if (supplied && supplied !== input.format) throw new HttpError(400, `${formats[supplied]} settings are available for ${formats[supplied]} destinations.`);
       let connection;
-      if (input.format === "notion") {
+      if (tokenConnections.has(input.format)) {
         const form = await workspaceForm(req);
         await requireCapacity(form);
-        connection = await validateNotion(form, input);
-      } else if (hasNotionSettings(input)) {
-        throw new HttpError(400, "Notion settings are available for Notion destinations.");
+        connection = await validateConnection(form, input.format, input);
       } else if (!input.url) {
         throw new HttpError(400, "Enter a webhook URL.");
       }
@@ -400,7 +437,7 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
         await requireCapacity(form);
         const name = cleanInline(input.name || "") || formats[input.format];
         if (connection) {
-          await addDestination.run(id(), form.id, name, pack({ format: "notion", notion: connection, enabled: input.enabled ?? true }), nowIso());
+          await addDestination.run(id(), form.id, name, pack({ format: input.format, [input.format]: connection, enabled: input.enabled ?? true }), nowIso());
           return;
         }
         const details = webhookDestination(input.url, input.format, input.chatId || "");
@@ -414,16 +451,17 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
     router.patch(route + "/:destinationId", protectMutation, requireSession, requireFormManager, async (req, res) => {
       const input = parse(destinationSchema, req.body);
       const targetFor = async form => (await routes(form)).find(destination => destination.id === req.params.destinationId && destination.format !== "google-sheets");
+      const supplied = inputConnection(input);
       let checked;
-      if (hasNotionSettings(input)) {
+      if (supplied) {
         const form = await workspaceForm(req);
         const previous = await targetFor(form);
         if (!previous) throw new HttpError(404, "Integration not found.");
         if (!limits[form.plan]) throw new HttpError(403, "Integrations require a paid plan.");
-        if (previous.format !== "notion" || (input.format && input.format !== "notion")) {
-          throw new HttpError(400, "Notion settings are available for Notion destinations.");
+        if (previous.format !== supplied || (input.format && input.format !== supplied)) {
+          throw new HttpError(400, `${formats[supplied]} settings are available for ${formats[supplied]} destinations.`);
         }
-        checked = { version: previous.version, connection: await validateNotion(form, input, previous.notion) };
+        checked = { version: previous.version, connection: await validateConnection(form, supplied, input, previous[supplied]) };
       }
       await transaction(async () => {
         const form = await workspaceForm(req);
@@ -432,16 +470,17 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
         if (!limits[form.plan]) throw new HttpError(403, "Integrations require a paid plan.");
         const enabled = input.enabled ?? previous.enabled;
         const format = input.format ?? previous.format;
-        if (format === "notion" || previous.format === "notion") {
-          if (format !== previous.format) throw new HttpError(400, "Create a new destination to switch to or from Notion.");
-          requireNotionSettings(input);
-          if (checked && checked.version !== previous.version) throw new HttpError(409, "The Notion destination changed. Reload and try again.");
-          const name = cleanInline(input.name ?? previous.name) || formats.notion;
+        if (tokenConnections.has(format) || tokenConnections.has(previous.format)) {
+          if (format !== previous.format) throw new HttpError(400, "Create a new destination to change integration providers.");
+          requireConnectionSettings(format, input);
+          const conflict = `The ${formats[format]} destination changed. Reload and try again.`;
+          if (checked && checked.version !== previous.version) throw new HttpError(409, conflict);
+          const name = cleanInline(input.name ?? previous.name) || formats[format];
           const changed = Boolean(checked?.connection) || previous.enabled !== enabled;
-          const details = { format, notion: checked?.connection ?? previous.notion, enabled };
+          const details = { format, [format]: checked?.connection ?? previous[format], enabled };
           const updated = await db.prepare("UPDATE form_webhook_destinations SET name = ?, destination = ?, version = version + ? WHERE id = ? AND version = ?")
             .run(name, pack(details), Number(changed), previous.id, previous.version);
-          if (!updated.changes) throw new HttpError(409, "The Notion destination changed. Reload and try again.");
+          if (!updated.changes) throw new HttpError(409, conflict);
           return;
         }
         const payloadFormat = webhookPayloadFormat(input.payloadFormat, format, previous);
@@ -547,12 +586,16 @@ export function createFormIntegrations(store, telegram, { encryptedStorage, noti
     const destination = destinations.find(item => item.id === test.destinationId && item.format !== "google-sheets");
     const { webhookSigningSecret } = unpack(form.settings);
     if (!destination?.enabled || !available(destination) || destination.version !== test.version
-        || (destination.format !== "notion" && !webhookSigningSecret)) return null;
+        || (!tokenConnections.has(destination.format) && !webhookSigningSecret)) return null;
     return deliveryRequest(destination, {
       event: "webhook.test", id: testId, form: { id: form.id, name: "Webhook test" },
-      fields: { message: "This is a Forms4Web test event." }, createdAt: test.createdAt,
+      fields: {
+        ...(destination.format === "airtable" && { name: "Forms4Web test", email: "forms4web-test@example.test" }),
+        message: "This is a Forms4Web test event.",
+      }, createdAt: test.createdAt,
     }, webhookSigningSecret);
   }
 
-  return { createRouter, requireCapacity, canConnectSheet, canSendSheet, schedule, delivery, testDelivery, sendNotion: notion.send };
+  const sendConnection = { notion: notion.send, airtable: airtable.send };
+  return { createRouter, requireCapacity, canConnectSheet, canSendSheet, schedule, delivery, testDelivery, sendConnection };
 }

@@ -1,14 +1,14 @@
-import { ArrowUpRight, Blocks, BookOpen, Cable, FileSpreadsheet, Hash, MessagesSquare, Send, Webhook } from 'lucide-react';
+import { ArrowUpRight, Blocks, BookOpen, Cable, FileSpreadsheet, Hash, MessagesSquare, Pencil, Send, Trash2, Unplug, Webhook } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
-import { ProductButton, ProductConfirm, ProductCopy, ProductLoading, ProductNotice } from './components';
+import { ProductButton, ProductConfirm, ProductCopy, ProductIconButton, ProductLoading, ProductNotice } from './components';
 import GooglePickerSettings from './GooglePickerSettings';
 import GoogleSheetsSettings from './GoogleSheetsSettings';
 import IntegrationDeliverySwitch from './IntegrationDeliverySwitch';
 import WorkspaceDialog from './WorkspaceDialog';
-import { UpgradeFeatureButton } from './WorkspaceUpgrade';
+import { UpgradeBadge, UpgradeFeatureButton } from './WorkspaceUpgrade';
 import { useWorkspaceUserJot } from './WorkspaceUserJot';
 import './form-delivery.css';
 
@@ -19,7 +19,7 @@ const integrations = [
   { id: 'discord', name: 'Discord', icon: MessagesSquare, color: 'lilac', description: 'Post new submissions to a Discord channel.', guide: '/integrations/discord', endpoint: 'Discord channel webhook URL' },
   { id: 'json', name: 'Webhook', icon: Webhook, color: 'gold', description: 'Send signed JSON events to your service or to Zapier, Make, or n8n.', guide: '/integrations/webhooks', endpoint: 'Webhook URL' },
   { id: 'notion', name: 'Notion', icon: BookOpen, color: 'lilac', description: 'Create a database entry for each new submission.', guide: '/integrations/notion' },
-  { id: 'airtable', name: 'Airtable', icon: Blocks, color: 'sky', description: 'Route submissions to a table in your Airtable base.', guide: '/integrations/airtable', upcoming: true },
+  { id: 'airtable', name: 'Airtable', icon: Blocks, color: 'sky', description: 'Save each submission as a record in your Airtable base.', guide: '/integrations/airtable' },
 ];
 const switchSetupProviders = new Set(['telegram', 'slack', 'discord', 'json']);
 
@@ -27,8 +27,8 @@ function IntegrationCardControl({ id, name, description, paid, connected, resume
   const showSetupSwitch = switchSetupProviders.has(id) && !connected;
   if (!paid && !connected) {
     return <UpgradeFeatureButton feature={id === 'json' ? 'webhooks' : id} title={name} description={description}
-      renderTrigger={showSetupSwitch ? open => <IntegrationDeliverySwitch name={name} enabled={false}
-        disabled={busy} opensDialog onChange={open} /> : undefined}>
+      renderTrigger={showSetupSwitch ? (open, badge) => <IntegrationDeliverySwitch name={name} enabled={false}
+        disabled={busy} opensDialog describedBy={badge} onChange={open} /> : undefined}>
       {id === 'google-sheets' ? 'Connect Google Sheets' : `Unlock ${name}`}
     </UpgradeFeatureButton>;
   }
@@ -72,9 +72,55 @@ function IntegrationRequest({ onClose }) {
   </WorkspaceDialog>;
 }
 
+function AirtableFields({ destination, busy, focusEndpoint }) {
+  const saved = destination?.airtable;
+  const [mappings, setMappings] = useState(() => (saved?.mappings ?? []).map((mapping, index) => ({ ...mapping, key: index })));
+  const nextKey = useRef(mappings.length);
+
+  return <>
+    <label>Airtable personal access token
+      <input name="airtableToken" type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!destination}
+        data-initial-focus={focusEndpoint || undefined} />
+      <span className="product-field-hint">{destination ? 'Leave blank to keep the saved token.'
+        : 'Grant schema.bases:read and data.records:write access to this base.'}</span>
+    </label>
+    <label>Airtable base ID
+      <input name="airtableBaseId" autoComplete="off" spellCheck={false} placeholder="app…" pattern="app[A-Za-z0-9]{14}" maxLength={17}
+        defaultValue={saved?.baseId} required />
+    </label>
+    <label>Airtable table ID
+      <input name="airtableTableId" autoComplete="off" spellCheck={false} placeholder="tbl…" pattern="tbl[A-Za-z0-9]{14}" maxLength={17}
+        defaultValue={saved?.tableId} required />
+    </label>
+    <label>Submission ID column
+      <input name="airtableSubmissionColumn" maxLength={150} defaultValue={saved?.submissionColumn ?? 'Submission ID'} required />
+      <span className="product-field-hint">Enter the name or field ID of a single line text column reserved for Forms4Web submission IDs.</span>
+    </label>
+    <label>Response JSON column
+      <input name="airtableResponseColumn" maxLength={150} defaultValue={saved?.responseColumn ?? 'Response JSON'} required />
+      <span className="product-field-hint">Enter the name or field ID of a long text column for the submission data.</span>
+    </label>
+    <fieldset className="form-webhook-headers">
+      <legend>Additional field mappings</legend>
+      <p className="product-field-hint">Copy individual form fields to single line or long text columns. Use field names as they appear in your inbox.</p>
+      {mappings.map(({ key, source, column }, index) => <div key={key} className="form-webhook-header">
+        <label>Form field {index + 1}<input name="airtableSource" maxLength={100} defaultValue={source} placeholder="email" required /></label>
+        <label>Airtable column {index + 1}<input name="airtableColumn" maxLength={150} defaultValue={column} placeholder="Email" required /></label>
+        <ProductIconButton icon={Trash2} label={`Remove mapping ${index + 1}`} danger disabled={busy}
+          onClick={() => setMappings(current => current.filter(mapping => mapping.key !== key))} />
+      </div>)}
+      <ProductButton styleType="secondary" disabled={busy || mappings.length >= 10} onClick={() => {
+        const key = nextKey.current++;
+        setMappings(current => [...current, { key }]);
+      }}>Add mapping</ProductButton>
+    </fieldset>
+  </>;
+}
+
 function IntegrationEditor({ integration, destination, customHeaders, onSave, onCancel, busy, focusEndpoint }) {
   const canConfigureHeaders = customHeaders && integration.id === 'json' && destination?.id !== 'legacy';
   const isNotion = integration.id === 'notion';
+  const isAirtable = integration.id === 'airtable';
   const [headers, setHeaders] = useState(() => (destination?.headerNames ?? []).map(name => ({
     key: `saved-${name}`, name, value: '', saved: true,
   })));
@@ -92,17 +138,25 @@ function IntegrationEditor({ integration, destination, customHeaders, onSave, on
     const chatId = data.get('chatId')?.trim();
     const notionToken = data.get('notionToken')?.trim();
     const notionDataSourceId = data.get('notionDataSourceId')?.trim();
+    const airtableToken = data.get('airtableToken')?.trim();
     const payloadFormat = data.get('payloadFormat');
     const customHeaders = headers.filter(header => !url || !header.saved || header.value)
       .map(header => ({ name: header.name.trim(), ...(header.value && { value: header.value }) }));
+    const mappedColumns = data.getAll('airtableColumn');
+    const airtable = isAirtable ? {
+      ...(airtableToken && { token: airtableToken }),
+      baseId: data.get('airtableBaseId').trim(), tableId: data.get('airtableTableId').trim(),
+      submissionColumn: data.get('airtableSubmissionColumn').trim(), responseColumn: data.get('airtableResponseColumn').trim(),
+      mappings: data.getAll('airtableSource').map((source, index) => ({ source: source.trim(), column: mappedColumns[index].trim() })),
+    } : undefined;
     onSave({ format: integration.id, ...(name ? { name } : {}), ...(url ? { url } : {}), ...(payloadFormat && { payloadFormat }),
       ...(chatId !== undefined ? { chatId } : {}), ...(canConfigureHeaders && { headers: customHeaders }),
-      ...(isNotion && { notionDataSourceId, ...(notionToken && { notionToken }) }) });
+      ...(isNotion && { notionDataSourceId, ...(notionToken && { notionToken }) }), ...(airtable && { airtable }) });
   }
 
   return <form className="product-fields" onSubmit={submit}>
     {destination?.id !== 'legacy' && <label>Destination name <span className="product-field-hint">Optional</span><input name="name" maxLength={80} placeholder={integration.name} defaultValue={destination?.name || ''} /></label>}
-    {!isNotion && !destination?.managed && <label>{integration.endpoint}
+    {!isNotion && !isAirtable && !destination?.managed && <label>{integration.endpoint}
       <input name="url" type={integration.id === 'telegram' ? 'password' : 'url'} autoComplete="off" spellCheck={false} maxLength={2000} placeholder={integration.id === 'telegram' ? 'https://api.telegram.org/bot…/sendMessage' : 'https://'} required={!destination} data-initial-focus={focusEndpoint || undefined} />
       {destination && <span className="product-field-hint">Leave blank to keep the saved endpoint on {destination.hostname}.</span>}
     </label>}
@@ -116,6 +170,7 @@ function IntegrationEditor({ integration, destination, customHeaders, onSave, on
         <span className="product-field-hint">In the Notion database menu, choose Manage data sources, then Copy data source ID.</span>
       </label>
     </>}
+    {isAirtable && <AirtableFields destination={destination} busy={busy} focusEndpoint={focusEndpoint} />}
     {integration.id === 'telegram' && !destination?.managed && <label>Telegram chat ID<input name="chatId" maxLength={32} required defaultValue={destination?.chatId || ''} /></label>}
     {integration.id === 'json' && <label>Payload format
       <SelectField name="payloadFormat" defaultValue={destination?.payloadFormat ?? 'event'} options={[
@@ -131,8 +186,8 @@ function IntegrationEditor({ integration, destination, customHeaders, onSave, on
           onChange={event => updateHeader(header.key, { name: event.target.value })} /></label>
         <label>Value<input type="password" autoComplete="off" value={header.value} required={!header.saved} maxLength={2048}
           placeholder={header.saved ? 'Saved value' : undefined} onChange={event => updateHeader(header.key, { value: event.target.value })} /></label>
-        <ProductButton styleType="text" aria-label={`Remove header ${header.name || index + 1}`} disabled={busy}
-          onClick={() => setHeaders(current => current.filter(item => item.key !== header.key))}>Remove</ProductButton>
+        <ProductIconButton icon={Trash2} label={`Remove header ${header.name || index + 1}`} danger disabled={busy}
+          onClick={() => setHeaders(current => current.filter(item => item.key !== header.key))} />
       </div>)}
       <ProductButton styleType="secondary" disabled={busy || headers.length >= 10} onClick={() => {
         const key = `new-${++nextHeader.current}`;
@@ -150,15 +205,18 @@ const testFailures = {
   skipped: 'The destination changed or became unavailable before the test could be sent.',
   canceled: 'The test stopped before delivery. Check the destination settings and try again.',
 };
+const testRemedies = {
+  json: 'Check that your endpoint accepts the selected JSON format and responds promptly with a 2xx status.',
+  telegram: 'Check that the bot can send messages to the selected chat.',
+  notion: 'Check the saved token and confirm the connection has Insert content access to the database.',
+  airtable: 'Check that the token can write records and that the mapped columns are editable. If Airtable is rate limiting requests, try again shortly.',
+};
 
 function destinationTestFailure(result, format) {
   if (result?.status === 'failed') {
     const reason = result.timedOut ? 'The destination timed out.'
       : result.httpStatus ? `The destination returned HTTP ${result.httpStatus}.` : 'The test was not confirmed.';
-    const remedy = format === 'json' ? 'Check that your endpoint accepts the selected JSON format and responds promptly with a 2xx status.'
-      : format === 'telegram' ? 'Check that the bot can send messages to the selected chat.'
-        : format === 'notion' ? 'Check the saved token and confirm the connection has Insert content access to the database.'
-        : 'Check that the webhook is still active and can post to the selected channel.';
+    const remedy = testRemedies[format] ?? 'Check that the webhook is still active and can post to the selected channel.';
     return `${reason} ${remedy}`;
   }
   return testFailures[result?.status];
@@ -193,7 +251,8 @@ function DestinationTest({ path, destination, disabled }) {
         ? <>Sends signed sample fields with <code>forms4webTest</code> set to true.</>
         : destination.format === 'json' ? <>Sends a signed <code>webhook.test</code> event with sample data.</>
           : destination.format === 'notion' ? 'Creates a test page in your Notion database.'
-          : 'Posts a test notification with sample data.'}</span>
+            : destination.format === 'airtable' ? 'Creates a sample record in your Airtable table.'
+              : 'Posts a test notification with sample data.'}</span>
     </div>}
     {pending && !error && (!status || status === 'queued') && <ProductLoading label="Waiting for the test result…" />}
     <ProductNotice error={action.error || error || (failure && { message: failure })}>
@@ -426,7 +485,7 @@ export default function FormIntegrations({ form, session }) {
     <ProductNotice error={error} />
     {error && <div className="product-actions"><ProductButton styleType="secondary" onClick={reload}>Try again</ProductButton></div>}
     {data && <div className="form-integration-grid">
-      {integrations.map(({ id, name, icon: Icon, color, description, guide, upcoming }) => {
+      {integrations.map(({ id, name, icon: Icon, color, description, guide }) => {
         const matching = destinations.filter(item => item.format === id);
         const connected = connectionState(id, matching);
         const resume = id === 'telegram' && canResumeTelegram;
@@ -439,17 +498,19 @@ export default function FormIntegrations({ form, session }) {
           enabled: single?.enabled ?? (sheetStatus === 'active'),
           onChange: enabled => setDelivery(single, enabled, true),
         } : null;
-        return <article className="product-panel form-integration-card" key={id}>
+        const upgradeToResume = connected === 'Paused by plan' && !isPaid;
+        return <article className={`product-panel form-integration-card${upgradeToResume ? ' product-upgrade-anchor' : ''}`} key={id}>
+          {upgradeToResume && <UpgradeBadge />}
           <div className="form-integration-card-top">
             <span className="form-feature-icon" data-color={color}><Icon size={23} aria-hidden="true" /></span>
-            {upcoming ? <span className="product-pill">Coming soon</span> : connected ? <span className="product-pill" data-state={connected === 'Configured' ? 'good' : undefined}>{connected}</span> : !isPaid && <span className="product-pill">Paid plan</span>}
+            {connected && <span className="product-pill" data-state={connected === 'Configured' ? 'good' : undefined}>{connected}</span>}
           </div>
           <h3>{name}</h3>
           <p>{description}</p>
           {inlineDelivery === id && <ProductNotice error={action.error}>{notice}</ProductNotice>}
           <div className="product-actions">
-            {!upcoming && <IntegrationCardControl id={id} name={name} description={description} paid={isPaid} connected={connected}
-              resume={resume} busy={action.busy} delivery={delivery} onOpen={() => openIntegration(id, connected, resume)} />}
+            <IntegrationCardControl id={id} name={name} description={description} paid={isPaid} connected={connected}
+              resume={resume} busy={action.busy} delivery={delivery} onOpen={() => openIntegration(id, connected, resume)} />
             <Link className="form-feature-guide" to={guide}>Guide <ArrowUpRight size={14} aria-hidden="true" /></Link>
           </div>
         </article>;
@@ -463,7 +524,7 @@ export default function FormIntegrations({ form, session }) {
       <ProductButton styleType="secondary" aria-haspopup="dialog" onClick={() => setRequesting(true)}>Request integration</ProductButton>
     </section>
     {requesting && <IntegrationRequest onClose={() => setRequesting(false)} />}
-    {integration && !picking && <WorkspaceDialog key={selectedId} title={integration.name} description={integration.description} onClose={close} busy={action.busy}>
+    {integration && !picking && <WorkspaceDialog key={selectedId} title={integration.name} description={integration.description} size="medium" onClose={close} busy={action.busy}>
       {closeDialog => selectedId === 'google-sheets' ? <GoogleSheetsSettings form={form} paid={isPaid} canConnect={canAdd}
         onChanged={() => { edit(null); reload(); }} resource={sheets}
         delivery={{ busy: action.busy, error: action.error, notice, onChange: enabled => setDelivery(null, enabled) }} /> : <>
@@ -477,11 +538,12 @@ export default function FormIntegrations({ form, session }) {
           <div className="product-actions">
             {isPaid && <>
               <IntegrationDeliverySwitch name={item.name} enabled={item.enabled} disabled={action.busy} onChange={enabled => setDelivery(item, enabled)} />
-              <ProductButton styleType="secondary" aria-label={`Edit ${item.name}`} onClick={() => edit(item.id)} disabled={action.busy}>Edit</ProductButton>
+              <ProductIconButton icon={Pencil} label={`Edit ${item.name}`} onClick={() => edit(item.id)} disabled={action.busy} />
               {item.managed && data.managedTelegram && <ProductButton styleType="secondary" aria-label={`Change chat for ${item.name}`}
                 onClick={() => startTelegramConnection(item.id)} disabled={action.busy}>Change chat</ProductButton>}
             </>}
-            <ProductConfirm title={`Disconnect ${item.name}?`} description="Forms4Web will stop sending new submissions to this destination." confirmText={`Disconnect ${item.name}`} onConfirm={() => disconnect(item)} error={action.error} busy={action.busy} />
+            <ProductConfirm title={`Disconnect ${item.name}?`} description="Forms4Web will stop sending new submissions to this destination."
+              confirmText={`Disconnect ${item.name}`} triggerIcon={Unplug} onConfirm={() => disconnect(item)} error={action.error} busy={action.busy} />
           </div>
           <DestinationTest path={path} destination={item} disabled={action.busy} />
         </section>)}

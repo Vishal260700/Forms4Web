@@ -45,6 +45,7 @@
 .form-template-actions .product-button { min-height: 1.8rem; border-radius: .5rem; box-shadow: none; padding: .18rem .48rem; font-size: .79rem; }
 .form-preview-controls { display: flex; align-items: center; justify-content: space-between; gap: .7rem; flex-wrap: wrap; }
 .form-email-preview { margin-top: 1rem; overflow: clip; border: 1px solid var(--product-border); border-radius: .8rem; }
+.form-email-preview:first-child { margin-top: 0; }
 .form-email-preview dl {
   display: grid;
   gap: .35rem;
@@ -159,5 +160,5 @@
 .form-webhook-header input { min-width: 0; }
 @media (max-width: 510px) {
   .form-webhook-header { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .form-webhook-header .product-button { justify-self: start; }
+  .form-webhook-header .product-icon-button { justify-self: start; }
 }

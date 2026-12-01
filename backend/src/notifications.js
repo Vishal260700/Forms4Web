@@ -4,12 +4,13 @@ import { z } from "zod";
 import { workspaceCapacity } from "./billing-entitlements.js";
 import { day, plans } from "./config.js";
 import { allowsCustomNotification, cleanNotificationHtml, emailFieldPattern, notificationHtmlLimit, notificationLayouts, requiresPaidNotificationLayout } from "./notification-layouts.js";
-import { HttpError, cleanInline, codeDigest, consume, emailSchema, nowIso, parse, randomToken, safeEqual, webUrl } from "./primitives.js";
+import { HttpError, cleanInline, codeDigest, consume, digest, emailSchema, nowIso, parse, randomToken, safeEqual, webUrl } from "./primitives.js";
 
 const tenMinutes = 10 * 60_000;
 const hour = 60 * 60_000;
 const requestSchema = z.object({ email: emailSchema });
 const verifySchema = requestSchema.extend({ code: z.string().regex(/^\d{6}$/) });
+const removeSchema = requestSchema.extend({ revision: z.string().regex(/^[a-zA-Z0-9_-]{43}$/).optional() });
 const logoUrlLimit = 2000;
 const standardIntroduction = "The submitted form details are below.";
 
@@ -77,11 +78,11 @@ export function validateNotificationLayout(settings, input, plan) {
 
 async function activeAddresses(db, workspace) {
   return db.prepare(`
-    SELECT email, MAX(member) AS member FROM (
-      SELECT users.email, 1 AS member FROM memberships JOIN users ON users.id = memberships.user_id
+    SELECT email, MAX(member) AS member, MAX(verified_at) AS verified_at FROM (
+      SELECT users.email, 1 AS member, CAST(NULL AS TEXT) AS verified_at FROM memberships JOIN users ON users.id = memberships.user_id
       WHERE workspace = ? AND memberships.active = 1
       UNION ALL
-      SELECT email, 0 AS member FROM notification_addresses WHERE workspace = ? AND verified_at IS NOT NULL
+      SELECT email, 0 AS member, verified_at FROM notification_addresses WHERE workspace = ? AND verified_at IS NOT NULL
     ) AS available GROUP BY email ORDER BY member DESC, email
   `).all(workspace, workspace);
 }
@@ -215,16 +216,29 @@ export function createNotificationAddresses(config, store, dispatch, auth) {
   const { protectMutation, requireSession, requireOwner, requireFormManager } = auth;
   const router = Router();
   const secret = config.AUTH_SECRET ?? randomToken();
+  const currentAddress = db.prepare(`
+    SELECT email, verified_at, expires_at, verification_digest FROM notification_addresses WHERE workspace = ? AND email = ?
+  `);
+
+  function removalRevision(workspace, row) {
+    const state = row.verified_at ? ["verified", row.verified_at] : ["pending", row.expires_at, row.verification_digest];
+    return digest(JSON.stringify([workspace, row.email, ...state]));
+  }
 
   async function summary(actor) {
     const { workspace, plan, role } = actor;
     const pending = role === "owner" ? await db.prepare(`
-      SELECT email, expires_at FROM notification_addresses
+      SELECT email, expires_at, verification_digest FROM notification_addresses
       WHERE workspace = ? AND verified_at IS NULL AND expires_at > ? ORDER BY email
     `).all(workspace, Date.now()) : [];
     return {
-      addresses: (await activeAddresses(db, workspace)).map(address => ({ email: address.email, member: Boolean(address.member) })),
-      pending: pending.map(row => ({ email: row.email, expiresAt: new Date(row.expires_at).toISOString() })),
+      addresses: (await activeAddresses(db, workspace)).map(address => ({
+        email: address.email, member: Boolean(address.member),
+        ...(role === "owner" && !address.member && { removalRevision: removalRevision(workspace, address) }),
+      })),
+      pending: pending.map(row => ({
+        email: row.email, expiresAt: new Date(row.expires_at).toISOString(), removalRevision: removalRevision(workspace, row),
+      })),
       linkedLimit: (await workspaceCapacity(config, db, workspace, plan)).linkedAddressLimit,
       recipientLimit: plans[plan].notificationRecipients,
       defaultEmail: actor.email,
@@ -249,11 +263,18 @@ export function createNotificationAddresses(config, store, dispatch, auth) {
     return codeDigest(secret, actor.workspace + ":" + email, code);
   }
 
-  router.get("/workspace/notification-addresses", requireSession, requireFormManager, async (req, res) => {
+  function requireWorkspaceMatch(req, _res, next) {
+    if (req.query.workspace !== undefined && req.query.workspace !== req.actor.workspace) {
+      throw new HttpError(412, "The active workspace changed. Restore the workspace shown here to continue.");
+    }
+    next();
+  }
+
+  router.get("/workspace/notification-addresses", requireSession, requireFormManager, requireWorkspaceMatch, async (req, res) => {
     res.json(await summary(req.actor));
   });
 
-  router.post("/workspace/notification-addresses/request", protectMutation, requireSession, requireOwner, async (req, res) => {
+  router.post("/workspace/notification-addresses/request", protectMutation, requireSession, requireOwner, requireWorkspaceMatch, async (req, res) => {
     const { email } = parse(requestSchema, req.body);
     const { workspace } = req.actor;
     await consume(db, "notification-address-workspace:" + workspace, 12, day);
@@ -279,7 +300,7 @@ export function createNotificationAddresses(config, store, dispatch, auth) {
     res.json({ ...await summary(req.actor), ok: true, ...(dispatch.enabled ? {} : { devCode: code }) });
   });
 
-  router.post("/workspace/notification-addresses/verify", protectMutation, requireSession, requireOwner, async (req, res) => {
+  router.post("/workspace/notification-addresses/verify", protectMutation, requireSession, requireOwner, requireWorkspaceMatch, async (req, res) => {
     const { email, code } = parse(verifySchema, req.body);
     const { workspace } = req.actor;
     await consume(db, "notification-verify-workspace:" + workspace, 30, tenMinutes);
@@ -304,10 +325,19 @@ export function createNotificationAddresses(config, store, dispatch, auth) {
     res.json(await summary(req.actor));
   });
 
-  router.delete("/workspace/notification-addresses", protectMutation, requireSession, requireOwner, async (req, res) => {
-    const { email } = parse(requestSchema, req.body);
-    const removed = await db.prepare("DELETE FROM notification_addresses WHERE workspace = ? AND email = ?").run(req.actor.workspace, email);
-    if (!removed.changes) throw new HttpError(404, "The linked address was not found.");
+  router.delete("/workspace/notification-addresses", protectMutation, requireSession, requireOwner, requireWorkspaceMatch, async (req, res) => {
+    const { email, revision } = parse(removeSchema, req.body);
+    const { workspace } = req.actor;
+    await transaction(async () => {
+      if (revision) {
+        const row = await currentAddress.get(workspace, email);
+        if (!row || !safeEqual(revision, removalRevision(workspace, row))) {
+          throw new HttpError(409, "This linked email changed. Review its current status and try again.");
+        }
+      }
+      const removed = await db.prepare("DELETE FROM notification_addresses WHERE workspace = ? AND email = ?").run(workspace, email);
+      if (!removed.changes) throw new HttpError(404, "The linked address was not found.");
+    });
     res.json(await summary(req.actor));
   });
 

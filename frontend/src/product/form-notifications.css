@@ -1,10 +1,9 @@
 .product-notification-copies { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; }
-.form-template-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .55rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.form-template-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .85rem .55rem; min-width: 0; margin: 0; padding: 0; border: 0; }
 .form-template-options legend { margin-bottom: .5rem; font-weight: 750; }
 .form-template-option { display: flex; flex-direction: column; gap: .45rem; justify-content: space-between; border: 1px solid var(--product-border); border-radius: .65rem; padding: .55rem .65rem; }
 .form-template-option:has(input:checked) { background: var(--product-lavender); color: var(--product-ink); border-color: var(--product-accent); }
 .form-template-option label { display: grid; gap: .55rem; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; cursor: pointer; }
 .form-template-option small { display: block; }
-.form-template-option .form-template-plan { display: inline-block; margin-inline-start: .35rem; color: var(--product-link); font-weight: 750; }
 .form-template-option > .product-button { align-self: start; }
 .form-preview-controls .product-actions { margin: 0; }

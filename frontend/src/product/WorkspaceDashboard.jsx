@@ -1,11 +1,11 @@
-import { BookOpen, ChevronRight, ClipboardList, Code2, CreditCard, FileText, Inbox, LifeBuoy, Plus, ShieldAlert } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { BookOpen, ChevronRight, ClipboardList, Code2, FileText, Inbox, LifeBuoy, ShieldAlert } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import ProviderLink from '../ProviderLink.jsx';
 import SelectField from '../SelectField.jsx';
-import { planName } from '../content/plans.js';
-import { useProductResource } from './api';
-import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate, useProductTimeZone } from './components';
+import { productApi, useProductAction, useProductResource } from './api';
+import { workspaceBillingPath } from './billing-workspace';
+import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate, useProductTimeZone } from './components';
 import './workspace-dashboard.css';
 
 // Activity buckets are already local calendar dates. Keep their labels on those dates.
@@ -13,7 +13,7 @@ const monthName = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone:
 const longMonthName = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeZone: 'UTC' });
-const overviewDate = { dateStyle: 'medium' };
+const usageResetDate = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
 const wholeNumber = new Intl.NumberFormat();
 const activityRefreshInterval = 15_000;
 const historyRanges = [
@@ -58,7 +58,9 @@ function ActivityChart({ points, range, daily }) {
   const buttons = useRef([]);
   const [selectedKey, setSelectedKey] = useState(null);
   const [previewKey, setPreviewKey] = useState(null);
-  const max = Math.max(1, ...points.map(({ submissions, spam }) => Math.max(submissions, spam)));
+  const peak = Math.max(0, ...points.map(({ submissions, spam }) => Math.max(submissions, spam)));
+  const tickStep = Math.max(1, Math.ceil(peak / 4));
+  const scale = tickStep * 4;
   const bucketName = daily ? shortDate : monthName;
   const longBucketName = daily ? longDate : longMonthName;
   const labelInterval = points.length === 30 ? 7 : 1;
@@ -93,62 +95,67 @@ function ActivityChart({ points, range, daily }) {
           <div><dt>Spam blocked</dt><dd>{wholeNumber.format(preview.spam)}</dd></div>
         </dl>
       </div>
-      <div className="workspace-chart-frame" ref={frame}>
-        <div className="workspace-chart" role="group" aria-label="Submission history periods" data-range={range}
-          aria-description="Use the left and right arrow keys to change periods."
-          style={{ '--chart-buckets': points.length }} onPointerLeave={() => setPreviewKey(null)}>
-          {points.map(({ key, date, submissions, spam }, index) => (
-            <div key={key} className="workspace-chart-point">
-              <button type="button" className="workspace-chart-bars" tabIndex={selected.key === key ? 0 : -1}
-                ref={button => { buttons.current[index] = button; }} aria-pressed={selected.key === key}
-                aria-label={`${longBucketName.format(date)}, ${wholeNumber.format(submissions)} ${submissions === 1 ? 'submission' : 'submissions'}, ${wholeNumber.format(spam)} spam blocked`}
-                data-preview={preview.key === key ? '' : undefined}
-                onPointerEnter={event => { if (event.pointerType === 'mouse') setPreviewKey(key); }}
-                onFocus={() => select(key)} onClick={() => select(key)} onKeyDown={event => navigate(event, index)}>
-                <span aria-hidden="true" style={{ '--bar-height': `${(submissions / max) * 100}%` }} />
-                <span aria-hidden="true" style={{ '--bar-height': `${(spam / max) * 100}%` }} />
-              </button>
-              {(index === last || (index % labelInterval === 0 && index <= last - labelInterval)) && <small aria-hidden="true">{bucketName.format(date)}</small>}
-            </div>
-          ))}
+      <div className="workspace-chart-plot">
+        <div className="workspace-chart-scale" aria-hidden="true">
+          {[4, 3, 2, 1, 0].map(step => <span key={step}>{wholeNumber.format(step * tickStep)}</span>)}
+        </div>
+        <div className="workspace-chart-frame" ref={frame}>
+          <div className="workspace-chart" role="group" aria-label="Submission history periods" data-range={range}
+            aria-description="Use the left and right arrow keys to change periods."
+            style={{ '--chart-buckets': points.length }} onPointerLeave={() => setPreviewKey(null)}>
+            {points.map(({ key, date, submissions, spam }, index) => (
+              <div key={key} className="workspace-chart-point">
+                <button type="button" className="workspace-chart-bars" tabIndex={selected.key === key ? 0 : -1}
+                  ref={button => { buttons.current[index] = button; }} aria-pressed={selected.key === key}
+                  aria-label={`${longBucketName.format(date)}, ${wholeNumber.format(submissions)} ${submissions === 1 ? 'submission' : 'submissions'}, ${wholeNumber.format(spam)} spam blocked`}
+                  data-preview={preview.key === key ? '' : undefined}
+                  onPointerEnter={event => { if (event.pointerType === 'mouse') setPreviewKey(key); }}
+                  onFocus={() => select(key)} onClick={() => select(key)} onKeyDown={event => navigate(event, index)}>
+                  <span aria-hidden="true" data-empty={!submissions || undefined} style={{ '--bar-height': `${(submissions / scale) * 100}%` }} />
+                  <span aria-hidden="true" data-empty={!spam || undefined} style={{ '--bar-height': `${(spam / scale) * 100}%` }} />
+                </button>
+                {(index === last || (index % labelInterval === 0 && index <= last - labelInterval)) && <small aria-hidden="true">{bucketName.format(date)}</small>}
+              </div>
+            ))}
+          </div>
         </div>
       </div>
-      {daily && (
-        <details className="workspace-chart-data">
-          <summary>View daily totals</summary>
-          <table>
-            <thead><tr><th scope="col">Date</th><th scope="col">Submissions</th><th scope="col">Spam blocked</th></tr></thead>
-            <tbody>{points.map(({ key, date, submissions, spam }) => <tr key={key}><th scope="row">{longBucketName.format(date)}</th><td>{wholeNumber.format(submissions)}</td><td>{wholeNumber.format(spam)}</td></tr>)}</tbody>
-          </table>
-        </details>
-      )}
+      {peak === 0 && <p className="workspace-chart-empty">No submissions or blocked spam in this range.</p>}
+      <details className="workspace-chart-data">
+        <summary>{daily ? 'View daily totals' : 'View monthly totals'}</summary>
+        <table aria-label={daily ? 'Daily submission totals' : 'Monthly submission totals'}>
+          <thead><tr><th scope="col">{daily ? 'Date' : 'Month'}</th><th scope="col">Submissions</th><th scope="col">Spam blocked</th></tr></thead>
+          <tbody>{points.map(({ key, date, submissions, spam }) => <tr key={key}><th scope="row">{longBucketName.format(date)}</th><td>{wholeNumber.format(submissions)}</td><td>{wholeNumber.format(spam)}</td></tr>)}</tbody>
+        </table>
+      </details>
     </>
   );
 }
 
-function SubmissionActivity({ history, period, workspaceId, timeZone }) {
-  const [range, setRange] = useState('12m');
-  const { days, months } = historyRanges.find(option => option.value === range);
-  const daily = useProductResource(days ? `/dashboard/activity?${new URLSearchParams({ days, workspace: workspaceId, timeZone })}` : null, workspaceId, activityRefreshInterval);
-  const points = days ? daily.data && dayBuckets(daily.data, days) : monthBuckets(history, months, period);
+function SubmissionActivity({ analytics, range: { value: range, days, months }, onRange }) {
+  const { data, loading } = analytics;
+  const points = data && (days ? data.dailyActivity && dayBuckets(data.dailyActivity, days)
+    : monthBuckets(data.activity, months, data.activityPeriod));
   return (
     <section className="product-panel workspace-activity" aria-labelledby="workspace-activity-title">
       <div className="product-panel-heading">
-        <div><h2 id="workspace-activity-title">Submission history</h2><p>{days ? 'Daily' : 'Monthly'} submissions received and spam blocked.</p></div>
-        <label className="workspace-chart-range">
-          <span>History range</span>
-          <SelectField value={range} onValueChange={setRange} options={historyRanges} />
-        </label>
+        <h2 id="workspace-activity-title">Submission history</h2>
+        <div className="workspace-chart-range">
+          <SelectField aria-label="History range" value={range} onValueChange={onRange} options={historyRanges} />
+        </div>
       </div>
-      {daily.loading && <ProductLoading label="Loading daily activity…" />}
-      {daily.error && <><ProductNotice error={daily.error} /><ProductButton styleType="secondary" onClick={daily.reload}>Reload activity</ProductButton></>}
+      {loading && <ProductLoading label="Loading submission history…" />}
       {points && <ActivityChart key={range} points={points} range={range} daily={Boolean(days)} />}
     </section>
   );
 }
 
-function DashboardStats({ workspace, totals, formCount }) {
-  const used = totals?.usage?.used ?? workspace.submissionUsage?.used ?? workspace.submissionsUsed ?? 0;
+function DashboardStats({ workspace, totals, formCount, unavailable }) {
+  const formatReset = useProductDate(usageResetDate);
+  const usage = unavailable ? null : totals?.usage ?? workspace.submissionUsage;
+  const limit = usage?.limit ?? 0;
+  const used = usage?.used;
+  const atLimit = limit > 0 && used >= limit;
   return (
     <div className="product-summary workspace-dashboard-stats">
       <section className="product-stat" data-color="blue">
@@ -156,10 +163,17 @@ function DashboardStats({ workspace, totals, formCount }) {
         <h2>Forms</h2>
         <strong>{formCount === undefined ? '—' : wholeNumber.format(formCount)}</strong>
       </section>
-      <section className="product-stat" data-color="lavender">
+      <section className="product-stat workspace-usage-stat" data-color="lavender" data-at-limit={atLimit || undefined}>
         <span className="product-icon-tile"><Inbox size={20} aria-hidden="true" /></span>
         <h2>Submissions this month</h2>
-        <strong>{wholeNumber.format(used)}</strong>
+        <p className="workspace-usage-value"><strong>{used === undefined ? '—' : wholeNumber.format(used)}</strong>{limit > 0 && <small> of {wholeNumber.format(limit)}</small>}</p>
+        {limit > 0 && <progress aria-label="Monthly submission allowance used" max={limit} value={Math.min(used, limit)} />}
+        {usage?.resetsAt && <p className="workspace-usage-reset">Resets <time dateTime={usage.resetsAt}>{formatReset(usage.resetsAt)}</time></p>}
+        {atLimit && workspace.role === 'owner' && workspace.plan !== 'business' && (
+          <ProductLink className="workspace-usage-action" styleType="text"
+            to={workspaceBillingPath('/app/billing', workspace.id, { upgrade: 'true', feature: 'submission-limit' })}>Compare plans</ProductLink>
+        )}
+        {atLimit && workspace.role !== 'owner' && <p className="workspace-usage-reset">Ask a workspace owner about a higher limit.</p>}
       </section>
       <section className="product-stat" data-color="mint">
         <span className="product-icon-tile"><FileText size={20} aria-hidden="true" /></span>
@@ -175,56 +189,63 @@ function DashboardStats({ workspace, totals, formCount }) {
   );
 }
 
-export default function WorkspaceDashboard({ workspace, formsResource }) {
-  const productDate = useProductDate(overviewDate);
+export default function WorkspaceDashboard({ workspace, formsResource, onSession, onRefresh }) {
   const timeZone = useProductTimeZone();
-  const analytics = useProductResource(`/dashboard?${new URLSearchParams({ workspace: workspace.id, include: 'overview', timeZone })}`, workspace.id, activityRefreshInterval);
+  const [params, setParams] = useSearchParams();
+  const [lastOverview, setLastOverview] = useState(null);
+  const requestedRange = params.get('range');
+  const range = historyRanges.find(option => option.value === requestedRange) ?? historyRanges.at(-1);
+  const query = new URLSearchParams({ workspace: workspace.id, include: 'overview', timeZone });
+  if (range.days) query.set('days', range.days);
+  const analytics = useProductResource(`/dashboard?${query}`, workspace.id, activityRefreshInterval);
+  const restore = useProductAction();
   const sessionChanged = analytics.error?.status === 401 || analytics.error?.status === 409;
-  const allForms = sessionChanged ? undefined : formsResource.data?.forms;
-  const forms = sessionChanged ? undefined : analytics.data?.forms ?? allForms;
-  const canManage = workspace.canManageForms;
-  const newForm = canManage ? <ProductLink to="/app/forms?new=true"><Plus size={19} aria-hidden="true" /> New form</ProductLink> : null;
+  const overview = sessionChanged ? undefined : analytics.data ?? lastOverview;
+  const formCount = sessionChanged ? undefined : overview?.formCount ?? formsResource.data?.forms.length;
+
+  useEffect(() => {
+    if (sessionChanged) setLastOverview(null);
+    else if (analytics.data) {
+      const { usage, formCount, totalSubmissions, totalSpam } = analytics.data;
+      setLastOverview({ usage, formCount, totalSubmissions, totalSpam });
+    }
+  }, [analytics.data, sessionChanged]);
+
+  function selectRange(value) {
+    const next = new URLSearchParams(params);
+    if (value === '12m') next.delete('range');
+    else next.set('range', value);
+    setParams(next, { preventScrollReset: true });
+  }
+
+  function reloadActivity() {
+    if (analytics.error?.status === 409) {
+      void restore.run(async () => {
+        onSession(await productApi('/workspace/switch', { method: 'POST', body: { id: workspace.id } }));
+        formsResource.reload();
+        analytics.reload();
+      });
+    } else if (analytics.error?.status === 401) {
+      onRefresh();
+    } else {
+      analytics.reload();
+    }
+  }
   return (
     <div className="workspace-dashboard">
       <ProductSectionHeader title="Dashboard">Track form activity and your workspace’s monthly usage.</ProductSectionHeader>
-      <DashboardStats workspace={workspace} totals={analytics.data} formCount={allForms?.length} />
-      {analytics.loading && <ProductLoading label="Loading submission history…" />}
-      {analytics.error && <section className="product-panel"><ProductNotice error={analytics.error} /><ProductButton styleType="secondary" onClick={analytics.reload}>Reload activity</ProductButton></section>}
-      {analytics.data && <SubmissionActivity history={analytics.data.activity} period={analytics.data.activityPeriod} workspaceId={workspace.id} timeZone={timeZone} />}
+      <DashboardStats workspace={workspace} totals={overview} formCount={formCount} unavailable={sessionChanged} />
+      {analytics.error && <section className="product-panel">
+        <ProductNotice error={restore.error || analytics.error} />
+        <ProductButton styleType="secondary" disabled={restore.busy} onClick={reloadActivity}>
+          {analytics.error.status === 409 ? `Restore ${workspace.name}` : analytics.error.status === 401 ? 'Sign in again' : 'Reload activity'}
+        </ProductButton>
+      </section>}
+      {!sessionChanged && <SubmissionActivity analytics={analytics} range={range} onRange={selectRange} />}
       <section className="product-panel workspace-dashboard-links">
         <h2>Quick links</h2>
         <ul>{quickLinks.map(({ to, title, icon: Icon }) => <li key={to}><ProviderLink to={to}><Icon size={17} aria-hidden="true" /><span>{title}</span><ChevronRight size={15} aria-hidden="true" /></ProviderLink></li>)}</ul>
       </section>
-      <div className="workspace-dashboard-grid">
-        <section className="product-panel product-form-list workspace-dashboard-forms" aria-labelledby="dashboard-forms-title">
-          <div className="product-panel-heading"><h2 id="dashboard-forms-title">Forms overview</h2><ProductLink styleType="secondary" to="/app/forms">View all forms <ChevronRight size={16} aria-hidden="true" /></ProductLink></div>
-          {!forms && !analytics.error && (analytics.loading || formsResource.loading) && <ProductLoading label="Loading forms…" />}
-          {!forms && !analytics.error && formsResource.error && <><ProductNotice error={formsResource.error} /><ProductButton styleType="secondary" onClick={formsResource.reload}>Reload forms</ProductButton></>}
-          {forms && (forms.length > 0 ? (
-            <ul>
-              {forms.slice(0, 5).map(form => (
-                <li key={form.id}>
-                  <span className="product-icon-tile" data-color="lavender"><FileText size={19} aria-hidden="true" /></span>
-                  <div className="product-row-grow">
-                    <Link className="product-record-link" to={`/app/forms/${form.id}`}>{form.name}</Link>
-                    <p className="workspace-overview-form-meta">
-                      {form.createdAt && <span>Created <time dateTime={form.createdAt}>{productDate(form.createdAt)}</time></span>}
-                      <span>{wholeNumber.format(form.submissionCount ?? 0)} {(form.submissionCount ?? 0) === 1 ? 'submission' : 'submissions'}</span>
-                    </p>
-                  </div>
-                  <span className="product-pill" data-state={form.active ? 'good' : 'neutral'}>{form.active ? 'Active' : 'Paused'}</span>
-                  {canManage && <Link className="product-icon-button" to={`/app/forms/${form.id}/settings`} aria-label={`Manage ${form.name}`}><ChevronRight size={19} aria-hidden="true" /></Link>}
-                </li>
-              ))}
-            </ul>
-          ) : <ProductEmpty icon={ClipboardList} heading={canManage ? 'Create your first form' : 'No forms in this workspace'} action={newForm}>Connected forms will appear here.</ProductEmpty>)}
-        </section>
-        <section className="product-panel workspace-dashboard-billing">
-          <span className="product-icon-tile" data-color="gold"><CreditCard size={20} aria-hidden="true" /></span>
-          <div><h2>Billing</h2><p>Current plan <strong>{planName(workspace.plan)}</strong></p></div>
-          <ProductLink styleType="secondary" to="/app/billing">Manage billing</ProductLink>
-        </section>
-      </div>
     </div>
   );
 }

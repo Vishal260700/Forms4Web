@@ -1,4 +1,7 @@
-import { browserUploadExample } from './browser-upload-example.js';
+import { browserUploadExample, proUploadLimits } from './browser-upload-example.js';
+
+export const exampleFormOrigin = 'https://forms.yourdomain.com';
+export const exampleAccessKey = 'YOUR_FORM_ACCESS_KEY';
 
 const googleScript = 'https://www.google.com/recaptcha/api.js';
 
@@ -64,6 +67,80 @@ function scoreBasedChallenge(siteKey) {
     }
   }
 `;
+}
+
+function insertBeforeSubmit(markup, elements) {
+  return markup.replace(/^([ \t]*)<button type="submit">/m, (button, indent) =>
+    elements.map(element => `${indent}${element}\n`).join('') + button);
+}
+
+function scoreBasedNativeForm(markup, selector, siteKey) {
+  const fields = insertBeforeSubmit(markup, [
+    '<input type="hidden" name="g-recaptcha-response">',
+    '<p role="status" data-forms4web-captcha-status></p>',
+  ]);
+  return `${fields}
+<script>
+(() => {
+  const form = document.querySelector(${JSON.stringify(selector)});
+  const status = form.querySelector('[data-forms4web-captcha-status]');
+  const button = form.querySelector('button[type="submit"]');
+${scoreBasedChallenge(siteKey)}
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const token = await getCaptchaToken();
+      if (!token) throw new Error('CAPTCHA did not return a token.');
+      form.elements.namedItem('g-recaptcha-response').value = token;
+      HTMLFormElement.prototype.submit.call(form);
+    } catch {
+      status.textContent = 'Could not complete CAPTCHA. Please try again.';
+      button.disabled = false;
+    }
+  });
+})();
+</script>`;
+}
+
+export function templateAsyncScript(captcha, siteKey) {
+  const scoreBased = captcha && !captcha.widgetClass;
+  const prepareData = scoreBased ? `
+      const data = new FormData(form);
+      const token = await getCaptchaToken();
+      if (!token) throw new Error('CAPTCHA did not return a token.');
+      data.set(${JSON.stringify(captcha.field)}, token);` : '';
+  return `<script type="module">
+  const form = document.querySelector("#contact");
+  const button = form.querySelector('button[type="submit"]');
+  const status = form.querySelector('[role="status"]');
+${scoreBased ? scoreBasedChallenge(siteKey) : ''}
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    status.textContent = "Sending…";
+
+    try {${prepareData}
+      const response = await fetch(form.action, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: ${scoreBased ? 'data' : 'new FormData(form)'},
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.success) {
+        throw new Error(result?.error || "The form could not be sent.");
+      }
+      form.reset();
+      status.textContent = "Message received.";
+    } catch (error) {
+      status.textContent = error.message || "Please try again.";
+    } finally {
+      button.disabled = false;${captcha?.reset ? `\n      ${captcha.reset}` : ''}
+    }
+  });
+</script>`;
 }
 
 function reactCaptchaLoader(captcha, siteKey) {
@@ -266,14 +343,41 @@ export function formSubmissionUrl(origin, accessKey) {
   return accessKey ? `${endpoint}/${encodeURIComponent(accessKey)}` : endpoint;
 }
 
-export function installationExamples(form, includeFiles, origin, attachmentLimits, { keyInAction = false } = {}) {
-  const endpoint = formSubmissionUrl(origin, keyInAction ? form.accessKey : undefined);
-  const accessKey = keyInAction ? '' : form.accessKey;
+function captchaInstallation(form) {
   const captcha = captchaWidgets[form.captchaProvider];
   const isV3 = form.captchaProvider === 'recaptcha-v3';
   const siteKey = form.captchaSiteKey || 'YOUR_SITE_KEY';
   const challengeScript = captcha ? `<script src="${captcha.script}${isV3 ? `?render=${siteKey}` : ''}" async defer></script>\n` : '';
-  const widget = captcha?.widgetClass ? `\n  <div class="${captcha.widgetClass}" data-sitekey="${siteKey}"></div>` : '';
+  const widget = captcha?.widgetClass ? `<div class="${captcha.widgetClass}" data-sitekey="${siteKey}"></div>` : '';
+  return { captcha, isV3, siteKey, challengeScript, widget };
+}
+
+export function savedTemplateExample(template, form, origin, attachmentLimits, { keyInAction = false } = {}) {
+  if (template.slug === 'javascript-file-upload-form') {
+    return installationExamples(form, false, origin, attachmentLimits || proUploadLimits, { keyInAction }).upload;
+  }
+
+  const { markup, ajax } = template.installation;
+  const { captcha, isV3, siteKey, challengeScript, widget } = captchaInstallation(form);
+  const endpoint = formSubmissionUrl(origin, keyInAction ? form.accessKey : undefined);
+  // The catalog uses a shared form builder and a single access-key field in each snippet.
+  const source = markup.replaceAll(formSubmissionUrl(exampleFormOrigin), endpoint);
+  let configured = keyInAction
+    ? source.replace(`  <input type="hidden" name="access_key" value="${exampleAccessKey}">\n`, '')
+    : source.replaceAll(exampleAccessKey, form.accessKey);
+  if (widget) configured = insertBeforeSubmit(configured, [widget]);
+  if (ajax) return `${challengeScript}${configured}\n\n${templateAsyncScript(captcha, siteKey)}`;
+  if (isV3) {
+    configured = configured.replace('<form ', '<form data-forms4web-protected ');
+    return challengeScript + scoreBasedNativeForm(configured, '[data-forms4web-protected]', siteKey);
+  }
+  return challengeScript + configured;
+}
+
+export function installationExamples(form, includeFiles, origin, attachmentLimits, { keyInAction = false } = {}) {
+  const endpoint = formSubmissionUrl(origin, keyInAction ? form.accessKey : undefined);
+  const accessKey = keyInAction ? '' : form.accessKey;
+  const { captcha, isV3, siteKey, challengeScript, widget } = captchaInstallation(form);
   const fileField = includeFiles ? '\n  <label>Attachments <input type="file" name="attachment" multiple></label>' : '';
   const reactFileField = includeFiles ? '\n      <label>Attachments <input type="file" name="attachment" multiple /></label>' : '';
   const reactEncoding = includeFiles ? ' encType="multipart/form-data"' : '';
@@ -282,32 +386,12 @@ export function installationExamples(form, includeFiles, origin, attachmentLimit
   <label>Name <input name="name" autocomplete="name" required></label>
   <label>Email <input name="email" type="email" autocomplete="email" required></label>
   <label>Message <textarea name="message" required></textarea></label>${attachmentField}
-  <input type="text" name="botcheck" hidden tabindex="-1" autocomplete="off">${widget}
+  <input type="text" name="botcheck" hidden tabindex="-1" autocomplete="off">${widget ? `\n  ${widget}` : ''}
   <button type="submit">Send message</button>
 </form>`;
   const identifiedForm = renderForm(fileField, true);
   const scoreBasedCode = isV3 ? scoreBasedChallenge(siteKey) : '';
-  const html = isV3 ? `${identifiedForm.replace('<button type="submit">', '<input type="hidden" name="g-recaptcha-response">\n  <button type="submit">')}
-<p id="contact-result" role="status"></p>
-<script>
-(() => {
-  const form = document.querySelector('#contact');
-  const status = document.querySelector('#contact-result');
-  const button = form.querySelector('button[type="submit"]');
-${scoreBasedCode}
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    button.disabled = true;
-    try {
-      form.elements.namedItem('g-recaptcha-response').value = await getCaptchaToken();
-      HTMLFormElement.prototype.submit.call(form);
-    } catch {
-      status.textContent = 'Could not complete CAPTCHA. Please try again.';
-      button.disabled = false;
-    }
-  });
-})();
-</script>` : renderForm(fileField);
+  const html = isV3 ? scoreBasedNativeForm(identifiedForm, '#contact', siteKey) : renderForm(fileField);
   const upload = attachmentLimits?.maxFiles && attachmentLimits.maxFileBytes ? browserUploadExample(attachmentLimits, origin) : null;
 
   return {

@@ -110,7 +110,7 @@ test("billing returns from Stripe and reports current cancellation dates without
   assert.equal((await server.call("/billing/portal", { ...scope, json: {} })).status, 200);
   assert.deepEqual(server.portalSessions, [{
     customer: subscription.customer, configuration: config.STRIPE_PORTAL_CONFIGURATION_ID,
-    return_url: config.origin + "/app/billing?portal=return",
+    return_url: config.origin + "/app/billing?portal=return&workspace=" + owner.workspace,
   }]);
   let response = await status();
   assert.equal(response.status, 200);

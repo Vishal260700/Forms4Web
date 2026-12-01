@@ -7,7 +7,7 @@ import { attachmentStorageUsed } from "./attachment-quota.js";
 import { captchaProviders } from "./captcha.js";
 import { hasWhiteLabel, workspaceCapacity } from "./billing-entitlements.js";
 import { capacityEntries } from "./capacity-catalog.js";
-import { day, plans } from "./config.js";
+import { day, expiredInvitationRetention, plans } from "./config.js";
 import { createGoogleSignIn } from "./google-sign-in.js";
 import { allowsCustomNotification } from "./notification-layouts.js";
 import { createOnboarding } from "./onboarding.js";
@@ -29,6 +29,14 @@ const memberActivationSchema = z.strictObject({ active: z.boolean() });
 const verifySchema = z.object({ email: emailSchema, code: z.string().regex(/^\d{6}$/) });
 const workspaceSchema = z.object({ name: nameSchema });
 const uuidSchema = z.object({ id: z.string().uuid() });
+const workspaceDeletionSchema = z.strictObject({ id: z.string().uuid(), name: nameSchema });
+const invitationRevision = z.strictObject({ revision: z.string().uuid().nullable() });
+const invitationInboxScope = `
+  FROM invitations
+  JOIN workspace_invitation_links AS links ON links.invitation_id = invitations.id
+  JOIN workspaces ON workspaces.id = invitations.workspace
+  WHERE invitations.email = ? AND invitations.expires_at > ?
+`;
 
 export function createAuth(config, store, dispatch, googleSignInFetch, findAgreement) {
   const { db, transaction } = store;
@@ -122,10 +130,13 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
         attachmentStorageUsed: await attachmentStorageUsed(db, actor.workspace),
       },
       workspaces,
+      hasWorkspaceInvitations: Boolean(await db.prepare("SELECT 1 " + invitationInboxScope + " LIMIT 1")
+        .get(actor.email, Date.now())),
       onboarding: await onboarding.state(actor.id),
       capabilities: {
         email: dispatch.enabled,
         changeSignInEmail: !config.GOOGLE_SIGN_IN_ONLY,
+        passwordSignIn: !config.GOOGLE_SIGN_IN_ONLY,
         billing: config.stripe,
         dpaDownload: Boolean(agreement),
         dpaDated: Boolean(agreement?.date),
@@ -361,6 +372,49 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     return { ...actor, workspace: selected.id, name: selected.name, plan: selected.plan, role: selected.role };
   }
 
+  router.delete("/workspace", protectMutation, requireSession, requireOwner, async (req, res) => {
+    const { id: workspace, name } = parse(workspaceDeletionSchema, req.body);
+    const replacement = await transaction(async () => {
+      const current = await session(req);
+      if (!current || current.id !== req.actor.id) throw new HttpError(401, "Sign in to continue.");
+      if (current.workspace !== workspace) throw new HttpError(409, "Switch to the workspace you want to delete and try again.");
+      if (current.role !== "owner") throw new HttpError(403, "A workspace owner must make this change.");
+      if (current.name !== name) throw new HttpError(400, "Enter the workspace name to confirm deletion.");
+
+      const billing = await db.prepare("SELECT stripe_subscription, checkout_until FROM workspaces WHERE id = ?").get(workspace);
+      if (billing.stripe_subscription) throw new HttpError(409, "Cancel this workspace’s active subscription before deleting it.");
+      if (billing.checkout_until > Date.now()) throw new HttpError(409, "Wait for this workspace’s billing checkout to expire before deleting it.");
+
+      const next = await db.prepare(`
+        SELECT workspaces.id, workspaces.name, workspaces.plan, memberships.role
+        FROM memberships JOIN workspaces ON workspaces.id = memberships.workspace
+        WHERE memberships.user_id = ? AND memberships.active = 1 AND memberships.workspace <> ?
+        ORDER BY workspaces.created_at, workspaces.id LIMIT 1
+      `).get(current.id, workspace);
+      if (!next) throw new HttpError(409, "Add another workspace before deleting your only workspace.");
+
+      const memberWithoutWorkspace = await db.prepare(`
+        SELECT 1 FROM memberships AS departing
+        WHERE departing.workspace = ? AND departing.active = 1 AND departing.user_id <> ?
+          AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = departing.user_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM memberships AS available
+            WHERE available.user_id = departing.user_id AND available.active = 1 AND available.workspace <> departing.workspace
+          )
+        LIMIT 1
+      `).get(workspace, current.id);
+      if (memberWithoutWorkspace) throw new HttpError(409, "Give each active team member access to another workspace before deleting this one.");
+
+      const switched = await selectWorkspace(current, next);
+      await db.prepare("DELETE FROM usage_notifications WHERE scope LIKE ?").run(workspace + ":%");
+      await db.prepare("DELETE FROM workspaces WHERE id = ?").run(workspace);
+      await dispatch.syncIdentity("workspace", workspace);
+      return switched;
+    });
+    dispatch.kick();
+    res.json(await me(replacement));
+  });
+
   router.post("/workspace/switch", protectMutation, requireSession, async (req, res) => {
     const { id: workspace } = parse(uuidSchema, req.body);
     const switched = await transaction(async () => {
@@ -429,6 +483,18 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
     res.json({ name: link.name, access: link.can_edit ? "edit" : "view", expiresAt: new Date(link.expires_at).toISOString() });
   });
 
+  router.get("/me/workspace-invitations", requireSession, async (req, res) => {
+    const pending = await db.prepare(`
+      SELECT links.token, workspaces.name, invitations.expires_at,
+        EXISTS (SELECT 1 FROM form_editor_invitations WHERE invitation_id = invitations.id) AS can_edit
+      ${invitationInboxScope} ORDER BY invitations.expires_at DESC, invitations.id
+    `).all(req.actor.email, Date.now());
+    res.json({ invitations: pending.map(row => ({
+      id: row.token, name: row.name, access: row.can_edit ? "edit" : "view",
+      expiresAt: new Date(row.expires_at).toISOString(),
+    })) });
+  });
+
   router.get("/workspace/members", requireSession, async (req, res) => {
     const members = await db.prepare(`
       SELECT users.id, users.email, memberships.role,
@@ -439,6 +505,7 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
       WHERE memberships.workspace = ? AND (memberships.active = 1 OR ? = 'owner')
       ORDER BY memberships.role DESC, users.email
     `).all(req.actor.workspace, req.actor.role);
+    const now = Date.now();
     const pending = req.actor.role === "owner" ? await db.prepare(`
       SELECT invitations.id, email, invitations.expires_at, links.token,
         CASE WHEN form_editor_invitations.invitation_id IS NULL THEN 'view' ELSE 'edit' END AS access,
@@ -446,57 +513,101 @@ export function createAuth(config, store, dispatch, googleSignInFetch, findAgree
       FROM invitations LEFT JOIN form_editor_invitations ON form_editor_invitations.invitation_id = invitations.id
       LEFT JOIN workspace_invitation_links AS links ON links.invitation_id = invitations.id
       LEFT JOIN dispatch_jobs AS jobs ON jobs.id = links.job_id
-      WHERE invitations.workspace = ? AND invitations.expires_at > ? ORDER BY email
-    `).all(req.actor.workspace, Date.now()) : [];
-    res.json({ members, invitations: pending.map(invitation => ({
-      id: invitation.id, email: invitation.email, role: "member", access: invitation.access,
-      url: config.origin + "/app/invite/" + (invitation.token ?? req.actor.workspace),
-      delivery: invitation.delivery_status,
-      expiresAt: new Date(invitation.expires_at).toISOString(),
-    })) });
+      WHERE invitations.workspace = ? AND invitations.expires_at > ?
+      ORDER BY CASE WHEN invitations.expires_at > ? THEN 0 ELSE 1 END, email
+    `).all(req.actor.workspace, now - expiredInvitationRetention, now) : [];
+    res.json({ members, invitations: pending.map(invitation => {
+      const expired = invitation.expires_at <= now;
+      return {
+        id: invitation.id, email: invitation.email, role: "member", access: invitation.access,
+        url: expired ? null : config.origin + "/app/invite/" + (invitation.token ?? req.actor.workspace),
+        revision: invitation.token,
+        delivery: invitation.delivery_status,
+        expired, expiresAt: new Date(invitation.expires_at).toISOString(),
+      };
+    }) });
   });
+
+  async function issueInvitation(workspace, email, access) {
+    const workspaceRow = await db.prepare("SELECT plan FROM workspaces WHERE id = ?").get(workspace);
+    if (!workspaceRow) throw new HttpError(404, "Workspace not found.");
+    const { plan } = workspaceRow;
+    const existing = await db.prepare(`
+      SELECT memberships.active FROM memberships JOIN users ON users.id = memberships.user_id
+      WHERE workspace = ? AND email = ?
+    `).get(workspace, email);
+    if (existing) throw new HttpError(409, existing.active ? "This email already belongs to a workspace member."
+      : "This member is inactive. Activate them from Team management.");
+    const { memberLimit } = await workspaceCapacity(config, db, workspace, plan);
+    if (await occupiedTeamSeats(workspace, email) >= memberLimit) throw new HttpError(403, "This workspace has no open team seats.");
+    if (access === "edit" && !formEditingAvailable(plan)) throw new HttpError(403, "Form editing for teammates requires a team plan.");
+    await consume(db, "invite:" + workspace, 10, day);
+    const expiresAt = Date.now() + invitationLife;
+    const row = await db.prepare(`
+      INSERT INTO invitations (id, workspace, email, expires_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (workspace, email) DO UPDATE SET expires_at = excluded.expires_at RETURNING id
+    `).get(id(), workspace, email, expiresAt);
+    if (access === "edit") {
+      await db.prepare("INSERT INTO form_editor_invitations (invitation_id) VALUES (?) ON CONFLICT (invitation_id) DO NOTHING")
+        .run(row.id);
+    } else {
+      await db.prepare("DELETE FROM form_editor_invitations WHERE invitation_id = ?").run(row.id);
+    }
+    const token = id();
+    const jobId = await dispatch.enqueue("invitation-email", { invitationId: row.id }, { expiresIn: invitationLife });
+    await db.prepare(`
+      INSERT INTO workspace_invitation_links (invitation_id, token, job_id) VALUES (?, ?, ?)
+      ON CONFLICT (invitation_id) DO UPDATE SET token = excluded.token, job_id = excluded.job_id
+    `).run(row.id, token, jobId);
+    return { id: row.id, email, role: "member", access, expiresAt: new Date(expiresAt).toISOString(),
+      url: config.origin + "/app/invite/" + token, revision: token, delivery: "queued", expired: false };
+  }
 
   router.post("/workspace/invitations", protectMutation, requireSession, requireOwner, async (req, res) => {
     const { email, access } = parse(invitationSchema, req.body);
-    const { workspace, plan } = req.actor;
-    await consume(db, "invite:" + workspace, 10, day);
+    const invitation = await transaction(() => issueInvitation(req.actor.workspace, email, access));
+    dispatch.kick();
+    res.status(201).json({ invitation });
+  });
+
+  async function currentInvitation(workspace, invitationId, revision) {
+    const current = await db.prepare(`
+      SELECT invitations.email, links.token, invitations.expires_at,
+        CASE WHEN form_editor_invitations.invitation_id IS NULL THEN 'view' ELSE 'edit' END AS access
+      FROM invitations LEFT JOIN workspace_invitation_links AS links ON links.invitation_id = invitations.id
+      LEFT JOIN form_editor_invitations ON form_editor_invitations.invitation_id = invitations.id
+      WHERE invitations.workspace = ? AND invitations.id = ?
+    `).get(workspace, invitationId);
+    if (!current || current.expires_at <= Date.now() - expiredInvitationRetention) {
+      throw new HttpError(404, "Invitation not found. Refresh the team list.");
+    }
+    if (current.token !== revision) {
+      throw new HttpError(409, "This invitation changed. Review the current invitation and try again.");
+    }
+    return current;
+  }
+
+  router.post("/workspace/invitations/:id/resend", protectMutation, requireSession, requireOwner, async (req, res) => {
+    const { id: invitationId } = parse(uuidSchema, { id: req.params.id });
+    const { revision } = parse(invitationRevision, req.body);
+    const { workspace } = req.actor;
     const invitation = await transaction(async () => {
-      const existing = await db.prepare(`
-        SELECT memberships.active FROM memberships JOIN users ON users.id = memberships.user_id
-        WHERE workspace = ? AND email = ?
-      `).get(workspace, email);
-      if (existing) throw new HttpError(409, existing.active ? "This email already belongs to a workspace member."
-        : "This member is inactive. Activate them from Team management.");
-      const { memberLimit } = await workspaceCapacity(config, db, workspace, plan);
-      if (await occupiedTeamSeats(workspace, email) >= memberLimit) throw new HttpError(403, "This workspace has no open team seats.");
-      if (access === "edit" && !formEditingAvailable(plan)) throw new HttpError(403, "Form editing for teammates requires a team plan.");
-      const expiresAt = Date.now() + invitationLife;
-      const row = await db.prepare(`
-        INSERT INTO invitations (id, workspace, email, expires_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT (workspace, email) DO UPDATE SET expires_at = excluded.expires_at RETURNING id
-      `).get(id(), workspace, email, expiresAt);
-      if (access === "edit") {
-        await db.prepare("INSERT INTO form_editor_invitations (invitation_id) VALUES (?) ON CONFLICT (invitation_id) DO NOTHING")
-          .run(row.id);
-      } else {
-        await db.prepare("DELETE FROM form_editor_invitations WHERE invitation_id = ?").run(row.id);
-      }
-      const token = id();
-      const jobId = await dispatch.enqueue("invitation-email", { invitationId: row.id }, { expiresIn: invitationLife });
-      await db.prepare(`
-        INSERT INTO workspace_invitation_links (invitation_id, token, job_id) VALUES (?, ?, ?)
-        ON CONFLICT (invitation_id) DO UPDATE SET token = excluded.token, job_id = excluded.job_id
-      `).run(row.id, token, jobId);
-      return { id: row.id, email, role: "member", access, expiresAt: new Date(expiresAt).toISOString(),
-        url: config.origin + "/app/invite/" + token, delivery: "queued" };
+      const current = await currentInvitation(workspace, invitationId, revision);
+      return issueInvitation(workspace, current.email, current.access);
     });
     dispatch.kick();
     res.status(201).json({ invitation });
   });
 
   router.delete("/workspace/invitations/:id", protectMutation, requireSession, requireOwner, async (req, res) => {
-    const deleted = await db.prepare("DELETE FROM invitations WHERE id = ? AND workspace = ?").run(req.params.id, req.actor.workspace);
-    if (!deleted.changes) throw new HttpError(404, "Invitation not found.");
+    const { id: invitationId } = parse(uuidSchema, { id: req.params.id });
+    const { workspace } = req.actor;
+    const input = req.body === undefined ? null : parse(invitationRevision, req.body);
+    await transaction(async () => {
+      if (input) await currentInvitation(workspace, invitationId, input.revision);
+      const deleted = await db.prepare("DELETE FROM invitations WHERE id = ? AND workspace = ?").run(invitationId, workspace);
+      if (!deleted.changes) throw new HttpError(404, "Invitation not found.");
+    });
     res.json({ ok: true });
   });
 

@@ -1,6 +1,7 @@
 import { Check, CircleAlert, ClipboardList, Copy, LoaderCircle } from 'lucide-react';
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import ProviderLink from '../ProviderLink.jsx';
+import WorkspaceDialog from './WorkspaceDialog';
 
 export function ProductBrand() {
   return (
@@ -33,6 +34,11 @@ export function ProductLoading({ label = 'Loading…' }) {
 
 export function ProductButton({ children, styleType = 'primary', className = '', ...props }) {
   return <button type="button" className={`product-button product-button-${styleType} ${className}`} {...props}>{children}</button>;
+}
+
+export function ProductIconButton({ icon: Icon, label, danger = false, ...props }) {
+  return <button type="button" className={danger ? 'product-icon-button product-icon-button-danger' : 'product-icon-button'}
+    aria-label={label} title={label} {...props}><Icon size={17} aria-hidden="true" /></button>;
 }
 
 export function ProductLink({ children, styleType = 'primary', className = '', ...props }) {
@@ -74,35 +80,29 @@ export function ProductCopy({ value, label }) {
   );
 }
 
-export function ProductConfirm({ title, description, confirmText, onConfirm, error, busy }) {
+export function ProductConfirm({ title, description, confirmText, triggerIcon, triggerLabel = confirmText, onConfirm, error, busy }) {
   const [open, setOpen] = useState(false);
-  const dialog = useRef(null);
-  const labelId = useId();
-  const descriptionId = useId();
-  useEffect(() => {
-    if (open) dialog.current?.showModal();
-  }, [open]);
 
   return (
     <>
-      <ProductButton styleType="danger" onClick={() => setOpen(true)}>{confirmText}</ProductButton>
-      <dialog ref={dialog} className="product-dialog" aria-labelledby={labelId} aria-describedby={descriptionId} onClose={() => setOpen(false)}>
-        {open && (
+      {triggerIcon
+        ? <ProductIconButton icon={triggerIcon} label={triggerLabel} danger aria-haspopup="dialog" disabled={busy} onClick={() => setOpen(true)} />
+        : <ProductButton styleType="danger" aria-haspopup="dialog" disabled={busy} onClick={() => setOpen(true)}>{confirmText}</ProductButton>}
+      {open && <WorkspaceDialog title={title} description={description} size="compact" danger busy={busy} onClose={() => setOpen(false)}>
+        {close => (
           <>
-            <h2 id={labelId}>{title}</h2>
-            <p id={descriptionId}>{description}</p>
             <ProductNotice error={error} />
             <div className="product-actions">
-              <ProductButton styleType="secondary" disabled={busy} onClick={() => dialog.current?.close()} autoFocus>Cancel</ProductButton>
+              <ProductButton styleType="secondary" disabled={busy} onClick={close} data-initial-focus>Cancel</ProductButton>
               <ProductButton
                 styleType="danger"
                 disabled={busy}
-                onClick={async () => { if (await onConfirm()) dialog.current?.close(); }}
+                onClick={async () => { if (await onConfirm()) close(); }}
               >{confirmText}</ProductButton>
             </div>
           </>
         )}
-      </dialog>
+      </WorkspaceDialog>}
     </>
   );
 }

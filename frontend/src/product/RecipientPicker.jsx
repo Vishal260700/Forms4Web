@@ -50,7 +50,7 @@ export default function RecipientPicker({
     {value.length > 0 && <ul className="recipient-picker-chips" aria-label={`${label} selected addresses`}>
       {value.map(email => <li key={email}>
         <span>{email}</span>
-        {!single && <button type="button" aria-label={`Remove ${email} from ${label}`} onClick={() => {
+        {!single && <button type="button" aria-label={`Remove ${email} from ${label}`} title={`Remove ${email} from ${label}`} onClick={() => {
           onChange(value.filter(address => address !== email));
           trigger.current?.focus();
         }}><X size={15} aria-hidden="true" /></button>}

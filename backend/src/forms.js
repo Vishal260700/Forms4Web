@@ -64,7 +64,9 @@ const fieldsSchema = z.object({
   retentionDays: z.union([z.number().int().min(1).max(retentionMaxDays), z.literal("forever")]).nullable().optional(),
   ...notificationSchema,
 });
+const creationFields = { workspace: z.uuid().optional(), requestId: z.uuid().optional() };
 const createSchema = fieldsSchema.extend({
+  ...creationFields,
   name: nameSchema,
   templateSlug: z.enum([
     "basic-html-contact-form", "ajax-contact-form", "multi-step-nps-form", "multistep-survey-form",
@@ -94,6 +96,7 @@ const activityTimeZone = z.string().max(80).refine(value => {
   if (!/^[a-z][a-z0-9_+/-]*$/i.test(value)) return false;
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
 }, "Choose a valid time zone.").optional();
+const workspaceActivityDays = z.enum(["7", "30"]);
 const maxExportFields = 200;
 const exportMetadata = [
   { id: "meta:created_at", label: "Submitted at", selected: true, read: row => row.created_at },
@@ -101,8 +104,9 @@ const exportMetadata = [
 ];
 const exportSelection = z.array(z.string().min(1).max(106)).min(1).max(maxExportFields + exportMetadata.length);
 const moveSubmissionSchema = z.object({ folder: z.enum(["inbox", "spam"]) });
-const duplicateSchema = z.object({ name: nameSchema.optional() });
+const duplicateSchema = z.object({ ...creationFields, name: nameSchema.optional() });
 const reorderSchema = z.object({ relativeTo: z.uuid(), placement: z.enum(["before", "after"]) });
+const formOrderBatchSize = 400;
 const cursorSchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
@@ -117,6 +121,10 @@ const inboxSearchSchema = inboxListSchema.extend({
   q: z.string().trim().min(1).max(120),
   field: z.string().min(1).max(100).optional(),
 }).strict();
+const exportFilterSchema = z.strictObject({
+  sort: inboxListSchema.shape.sort, days: inboxListSchema.shape.days, delivery: inboxListSchema.shape.delivery,
+  q: inboxSearchSchema.shape.q.optional(), field: inboxSearchSchema.shape.field,
+}).refine(({ q, field }) => !field || Boolean(q), "A field filter requires a search term.");
 const searchBatchSize = 100;
 const submissionRange = {
   from: z.iso.datetime({ offset: true }).optional(),
@@ -363,6 +371,10 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
   const sequence = db.dialect === "postgres" ? "sequence" : "rowid";
   const cursorSecret = config.AUTH_SECRET ?? randomToken();
 
+  function readFormSettings(encoded) {
+    return { ...settingsDefaults, ...unpack(encoded) };
+  }
+
   function formCounts(asOf, plan, columns = "forms.*") {
     const history = plan ? " AND created_at >= ?" : "";
     return {
@@ -412,8 +424,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     return db.prepare(query + " WHERE workspace = ?" + formOrder).all(...values, workspace);
   }
 
-  async function insertForm({ workspace, name, recipient, settings, active, starred = false }) {
-    const formId = id();
+  async function insertForm({ formId, workspace, name, recipient, settings, active, starred = false }) {
     const { position } = await db.prepare("SELECT COALESCE(MIN(sort_order), 1) - 1 AS position FROM forms WHERE workspace = ?")
       .get(workspace);
     await db.prepare(`
@@ -421,6 +432,43 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(formId, workspace, id(), name, recipient, pack(settings), Number(active), nowIso(), Number(starred), position);
     return { ...await findForm(formId, workspace), submission_count: 0 };
+  }
+
+  async function createFormOnce(actor, input, sourceId, create) {
+    const { workspace: expectedWorkspace, requestId, ...details } = input;
+    const { workspace, id: user } = actor;
+    if (expectedWorkspace !== undefined && expectedWorkspace !== workspace) {
+      throw new HttpError(412, "The active workspace changed. Restore the workspace shown here to continue.");
+    }
+    if (!requestId) await consume(db, "create-form:" + workspace, 60, perMinute);
+    return transaction(async () => {
+      const formId = id();
+      if (requestId) {
+        const now = Date.now();
+        const fingerprint = digest(JSON.stringify([sourceId, details]));
+        // Keep the receipt even if the resulting form is deleted, so a delayed retry cannot recreate it.
+        const reserved = await db.prepare(`
+          INSERT INTO form_creation_receipts (workspace, user_id, request_id, request_digest, form_id, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (workspace, user_id, request_id) DO UPDATE SET
+            request_digest = excluded.request_digest, form_id = excluded.form_id, expires_at = excluded.expires_at
+          WHERE form_creation_receipts.expires_at <= ? RETURNING form_id
+        `).get(workspace, user, requestId, fingerprint, formId, now + day, now);
+        if (!reserved) {
+          const receipt = await db.prepare(`
+            SELECT request_digest, form_id FROM form_creation_receipts WHERE workspace = ? AND user_id = ? AND request_id = ?
+          `).get(workspace, user, requestId);
+          if (receipt.request_digest !== fingerprint) {
+            throw new HttpError(409, "This request already created a form with different details. Check the forms list before starting over.");
+          }
+          const counts = formCounts(nowIso(), actor.plan);
+          const form = await db.prepare(counts.query + " WHERE id = ? AND workspace = ?").get(...counts.values, receipt.form_id, workspace);
+          if (!form) throw new HttpError(410, "The form created by this request has been deleted. Open a new dialog to start over.");
+          return form;
+        }
+        await consume(db, "create-form:" + workspace, 60, perMinute);
+      }
+      return create(formId, details);
+    });
   }
 
   function machineForm(row) {
@@ -482,26 +530,68 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     return { filter: visibility + " AND spam_at >= ?", values: [asOf, spamHistoryCutoff(plan, asOf)] };
   }
 
-  async function* exportRows(formId, filter, values, includeMetadata = false) {
-    const batchSize = 50;
-    const projection = includeMetadata ? "id, created_at, delivery_status, fields" : "id, created_at, fields";
-    const query = `SELECT ${projection} FROM submissions WHERE form_id = ?` + filter;
-    const order = " ORDER BY created_at DESC, id DESC LIMIT ?";
+  function mailboxView(mailbox, { folder, days, delivery, sort }, asOf) {
+    const timestamp = folder === "spam" ? "spam_at" : "created_at";
+    const direction = sort === "oldest" ? "ASC" : "DESC";
+    const values = [...mailbox.values];
+    let filter = mailbox.filter;
+    if (days) {
+      filter += ` AND ${timestamp} >= ?`;
+      values.push(new Date(Date.parse(asOf) - days * day).toISOString());
+    }
+    if (delivery) {
+      filter += " AND delivery_status = ?";
+      values.push(delivery);
+    }
+    return { filter, values, timestamp, direction };
+  }
+
+  function throughTime(view, asOf) {
+    return { ...view, filter: view.filter + ` AND ${view.timestamp} <= ?`, values: [...view.values, asOf] };
+  }
+
+  function mailboxMatcher(term, field) {
+    if (!term) return null;
+    const query = normalizeSearchText(term);
+    const matches = value => {
+      if (value === null) return false;
+      const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+      return normalizeSearchText(text).includes(query);
+    };
+    return fields => field === undefined ? Object.values(fields).some(matches)
+      : Object.hasOwn(fields, field) && matches(fields[field]);
+  }
+
+  async function* mailboxRows(res, formId, { filter, values, timestamp = "created_at", direction = "DESC" }, batchSize = 50) {
+    const query = "SELECT id, fields, created_at, spam_at, spam_reason, delivery_status FROM submissions WHERE form_id = ?" + filter;
+    const order = ` ORDER BY ${timestamp} ${direction}, id ${direction} LIMIT ?`;
+    const operator = direction === "ASC" ? ">" : "<";
     const first = db.prepare(query + order);
-    const next = db.prepare(query + " AND (created_at, id) < (?, ?)" + order);
-    let rows = await first.all(formId, ...values, batchSize);
-    while (rows.length) {
+    const next = db.prepare(query + ` AND (${timestamp}, id) ${operator} (?, ?)` + order);
+    let after;
+    while (!res.destroyed) {
+      const rows = after ? await next.all(formId, ...values, ...after, batchSize) : await first.all(formId, ...values, batchSize);
+      if (res.destroyed) return;
       yield* rows;
       if (rows.length < batchSize) return;
       const last = rows.at(-1);
-      rows = await next.all(formId, ...values, last.created_at, last.id, batchSize);
+      after = [last[timestamp], last.id];
+      await setImmediate();
     }
   }
 
-  async function exportFieldNames(formId, filter, values) {
+  async function* exportRows(res, formId, view, matches) {
+    for await (const row of mailboxRows(res, formId, view)) {
+      if (res.destroyed) return;
+      const fields = unpack(row.fields);
+      if (!matches || matches(fields)) yield { row, fields };
+    }
+  }
+
+  async function exportFieldNames(res, formId, view, matches) {
     const keys = new Set();
-    for await (const row of exportRows(formId, filter, values)) {
-      for (const key of Object.keys(unpack(row.fields))) {
+    for await (const { fields } of exportRows(res, formId, view, matches)) {
+      for (const key of Object.keys(fields)) {
         keys.add(key);
         if (keys.size >= maxExportFields) return [...keys];
       }
@@ -524,8 +614,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     });
   }
 
-  async function fullExportColumns(formId, filter, values) {
-    const keys = await exportFieldNames(formId, filter, values);
+  async function fullExportColumns(res, formId, view, matches) {
+    const keys = await exportFieldNames(res, formId, view, matches);
     return [
       { label: "id", read: row => row.id },
       { label: "created_at", read: row => row.created_at },
@@ -535,16 +625,16 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     ];
   }
 
-  async function sendMailboxCsv(res, formId, folder, filter, values, columns) {
+  async function sendMailboxCsv(res, formId, folder, view, columns, matches) {
+    if (res.destroyed) return;
     res.attachment(folder === "spam" ? "forms4web-spam.csv" : "forms4web-submissions.csv").type("text/csv; charset=utf-8");
     res.write(columns.map(column => csvCell(column.label)).join(",") + "\r\n");
     const closed = once(res, "close").catch(() => {});
     const controller = new AbortController();
     void closed.then(() => controller.abort());
     try {
-      for await (const row of exportRows(formId, filter, values, true)) {
+      for await (const { row, fields } of exportRows(res, formId, view, matches)) {
         if (res.destroyed) return;
-        const fields = unpack(row.fields);
         const csvLine = columns.map(column => csvCell(column.read(row, fields))).join(",") + "\r\n";
         if (!res.write(csvLine)) await once(res, "drain", { signal: controller.signal });
       }
@@ -579,18 +669,30 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const workspace = dashboardWorkspace(req);
     const includeOverview = req.query.include === "overview";
     const timeZone = parse(activityTimeZone, req.query.timeZone);
+    const activityDays = parse(workspaceActivityDays.optional(), req.query.days);
     const asOf = new Date(Date.now());
-    const history = await analytics.readWorkspaceMonths(workspace, asOf, includeOverview, timeZone);
-    const totals = await db.prepare("SELECT submissions, spam FROM workspace_activity_totals WHERE workspace = ?").get(workspace);
-    const summary = { ...history, totalSubmissions: totals?.submissions ?? 0, totalSpam: totals?.spam ?? 0 };
-    if (includeOverview) {
-      summary.usage = await readSubmissionUsage(db, workspace, req.actor.plan, asOf);
-      const { query, values } = formCounts(asOf.toISOString(), req.actor.plan, "forms.id, forms.name, forms.active, forms.created_at");
-      const forms = await db.prepare(query + " WHERE workspace = ?" + formOrder + " LIMIT 5").all(...values, workspace);
-      summary.forms = forms.map(row => ({
-        id: row.id, name: row.name, active: Boolean(row.active), createdAt: row.created_at, submissionCount: row.submission_count,
-      }));
-    }
+    const summary = await transaction(async () => {
+      const current = await db.prepare(`
+        SELECT workspaces.plan, totals.submissions, totals.spam
+          ${includeOverview ? ", (SELECT count(*) FROM forms WHERE forms.workspace = workspaces.id) AS form_count" : ""}
+        FROM workspaces LEFT JOIN workspace_activity_totals totals ON totals.workspace = workspaces.id
+        WHERE workspaces.id = ?
+      `).get(workspace);
+      if (!current) throw new HttpError(409, "The active workspace changed. Reload the page to continue.");
+      const history = await analytics.readWorkspaceMonths(workspace, asOf, includeOverview, timeZone);
+      const overview = { ...history, totalSubmissions: current.submissions ?? 0, totalSpam: current.spam ?? 0 };
+      if (activityDays) overview.dailyActivity = await analytics.readWorkspace(workspace, Number(activityDays), timeZone, asOf);
+      if (includeOverview) {
+        overview.usage = await readSubmissionUsage(db, workspace, current.plan, asOf);
+        const { query, values } = formCounts(asOf.toISOString(), current.plan, "forms.id, forms.name, forms.active, forms.created_at");
+        const forms = await db.prepare(query + " WHERE workspace = ?" + formOrder + " LIMIT 5").all(...values, workspace);
+        overview.formCount = current.form_count;
+        overview.forms = forms.map(row => ({
+          id: row.id, name: row.name, active: Boolean(row.active), createdAt: row.created_at, submissionCount: row.submission_count,
+        }));
+      }
+      return overview;
+    }, { readOnly: true });
     res.json(summary);
   });
 
@@ -601,11 +703,12 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   privateRouter.get("/dashboard/activity", requireSession, async (req, res) => {
     const workspace = dashboardWorkspace(req);
-    const { days, timeZone } = parse(z.object({ days: z.enum(["7", "30"]).default("7"), timeZone: activityTimeZone }), req.query);
+    const { days, timeZone } = parse(z.object({ days: workspaceActivityDays.default("7"), timeZone: activityTimeZone }), req.query);
     res.json(await analytics.readWorkspace(workspace, Number(days), timeZone));
   });
 
   privateRouter.get("/forms", requireSession, async (req, res) => {
+    dashboardWorkspace(req);
     const rows = await listDashboardForms(req.actor);
     res.json({ forms: rows.map(row => viewForm(row, req.actor)) });
   });
@@ -613,15 +716,14 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
   privateRouter.post("/forms", protectMutation, requireSession, requireFormManager, async (req, res) => {
     const input = parse(createSchema, req.body);
     const { workspace, email, plan } = req.actor;
-    await consume(db, "create-form:" + workspace, 60, perMinute);
-    const settings = normalizeSettings({
-      ...settingsDefaults, retentionDays: retentionMaxDays,
-      notificationIntroMode: "default", notificationLayout: "summary", webhookSigningSecret: randomToken(),
-    }, input, plan, config.managedHcaptcha);
-    if (input.templateSlug) settings.templateSlug = input.templateSlug;
-    const form = await transaction(async () => {
-      const recipient = await applyNotificationAddresses(db, workspace, plan, email, settings, input);
-      return await insertForm({ workspace, name: input.name, recipient, settings, active: input.active !== false, starred: input.starred });
+    const form = await createFormOnce(req.actor, input, null, async (formId, details) => {
+      const settings = normalizeSettings({
+        ...settingsDefaults, retentionDays: retentionMaxDays,
+        notificationIntroMode: "default", notificationLayout: "summary", webhookSigningSecret: randomToken(),
+      }, details, plan, config.managedHcaptcha);
+      if (details.templateSlug) settings.templateSlug = details.templateSlug;
+      const recipient = await applyNotificationAddresses(db, workspace, plan, email, settings, details);
+      return insertForm({ formId, workspace, name: details.name, recipient, settings, active: details.active !== false, starred: details.starred });
     });
     res.status(201).json({ form: viewForm(form, req.actor) });
   });
@@ -643,7 +745,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const { workspace, plan } = req.actor;
     const form = await transaction(async () => {
       const old = await findForm(req.params.id, workspace);
-      const previous = unpack(old.settings);
+      const previous = readFormSettings(old.settings);
       const settings = normalizeSettings(previous, input, plan, config.managedHcaptcha);
       if (settings.webhookUrl && !previous.webhookUrl) await formIntegrations.requireCapacity({ ...old, plan });
       const recipient = await applyNotificationAddresses(db, workspace, plan, old.recipient_email, settings, input);
@@ -674,7 +776,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const { type, sampleFields, ...draft } = parse(previewSchema, req.body);
     const { workspace, plan } = req.actor;
     const form = await findForm(req.params.id, workspace);
-    const previous = { ...settingsDefaults, ...unpack(form.settings) };
+    const previous = readFormSettings(form.settings);
     const settings = { ...previous, ...draft };
     const fields = { ...previewFields };
     const usedNames = new Set();
@@ -717,11 +819,10 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
   privateRouter.post("/forms/:id/duplicate", protectMutation, requireSession, requireFormManager, async (req, res) => {
     const input = parse(duplicateSchema, req.body ?? {});
     const { workspace, email, plan } = req.actor;
-    await consume(db, "create-form:" + workspace, 60, perMinute);
-    const form = await transaction(async () => {
+    const form = await createFormOnce(req.actor, input, req.params.id, async (formId, details) => {
       const source = await findForm(req.params.id, workspace);
       const settings = {
-        ...unpack(source.settings),
+        ...readFormSettings(source.settings),
         webhookUrl: settingsDefaults.webhookUrl,
         webhookFormat: settingsDefaults.webhookFormat,
         telegramChatId: settingsDefaults.telegramChatId,
@@ -729,8 +830,8 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
       };
       const { to, cc, bcc } = await effectiveAddresses(db, workspace, plan, savedAddresses(source.recipient_email, settings), true);
       const recipient = await applyNotificationAddresses(db, workspace, plan, email, settings, { recipientEmails: to, ccEmails: cc, bccEmails: bcc });
-      const name = input.name ?? source.name.slice(0, 93).toWellFormed() + " (copy)";
-      return await insertForm({ workspace, name, recipient, settings, active: Boolean(source.active) });
+      const name = details.name ?? source.name.slice(0, 93).toWellFormed() + " (copy)";
+      return insertForm({ formId, workspace, name, recipient, settings, active: Boolean(source.active) });
     });
     res.status(201).json({ form: viewForm(form, req.actor) });
   });
@@ -740,15 +841,26 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const { workspace } = req.actor;
     const moved = req.params.id;
     const forms = await transaction(async () => {
-      const formIds = (await db.prepare("SELECT id FROM forms WHERE workspace = ?" + formOrder).all(workspace)).map(row => row.id);
-      if (!formIds.includes(moved) || !formIds.includes(relativeTo)) throw new HttpError(404, "Form not found.");
+      const ordered = await db.prepare("SELECT id, sort_order FROM forms WHERE workspace = ?" + formOrder).all(workspace);
+      const from = ordered.findIndex(row => row.id === moved);
+      const relative = ordered.findIndex(row => row.id === relativeTo);
+      if (from < 0 || relative < 0) throw new HttpError(404, "Form not found.");
       if (moved !== relativeTo) {
-        const nextOrder = formIds.filter(formId => formId !== moved);
-        const index = nextOrder.indexOf(relativeTo) + (placement === "after" ? 1 : 0);
-        nextOrder.splice(index, 0, moved);
-        const update = db.prepare("UPDATE forms SET sort_order = ? WHERE id = ? AND workspace = ?");
-        for (const [position, formId] of nextOrder.entries()) {
-          await update.run(position, formId, workspace);
+        const to = relative + Number(placement === "after") - Number(from < relative);
+        if (from !== to) {
+          const [item] = ordered.splice(from, 1);
+          ordered.splice(to, 0, item);
+          // Assign distinct ranks even when older rows have tied positions.
+          const changed = ordered.flatMap((row, position) => row.sort_order === position ? [] : [[row.id, position]]);
+          for (let offset = 0; offset < changed.length; offset += formOrderBatchSize) {
+            const batch = changed.slice(offset, offset + formOrderBatchSize);
+            const placeholders = batch.map(() => "(CAST(? AS TEXT), CAST(? AS BIGINT))").join(", ");
+            await db.prepare(`
+              WITH positions(id, sort_order) AS (VALUES ${placeholders})
+              UPDATE forms SET sort_order = positions.sort_order FROM positions
+              WHERE forms.workspace = ? AND forms.id = positions.id
+            `).run(...batch.flat(), workspace);
+          }
         }
       }
       return await listDashboardForms(req.actor);
@@ -781,37 +893,15 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     res.json({ form: viewForm(form, req.actor) });
   });
 
-  async function searchMailbox(res, { where, bindings, timestamp, direction, order, limit, offset, q, field }) {
-    const statement = `SELECT id, fields, created_at, spam_at, spam_reason, delivery_status FROM submissions${where}`;
-    const firstBatch = db.prepare(`${statement} ORDER BY ${order} LIMIT ?`);
-    const comparison = direction === "ASC" ? ">" : "<";
-    const nextBatch = db.prepare(`${statement} AND (${timestamp}, id) ${comparison} (?, ?) ORDER BY ${order} LIMIT ?`);
-    const query = normalizeSearchText(q);
-    function matches(value) {
-      if (value === null) return false;
-      const text = typeof value === "object" ? JSON.stringify(value) : String(value);
-      return normalizeSearchText(text).includes(query);
-    }
+  async function searchMailbox(res, formId, view, { limit, offset, q, field }) {
+    const matches = mailboxMatcher(q, field);
     const rows = [];
     let total = 0;
-    let after;
-    while (!res.destroyed) {
-      const batch = after
-        ? await nextBatch.all(...bindings, ...after, searchBatchSize)
-        : await firstBatch.all(...bindings, searchBatchSize);
-      if (res.destroyed) return { rows, total };
-      for (const row of batch) {
-        const fields = unpack(row.fields);
-        const match = field === undefined ? Object.values(fields).some(matches)
-          : Object.hasOwn(fields, field) && matches(fields[field]);
-        if (!match) continue;
-        if (total >= offset && rows.length < limit) rows.push(row);
-        total++;
-      }
-      if (batch.length < searchBatchSize) break;
-      const last = batch.at(-1);
-      after = [last[timestamp], last.id];
-      await setImmediate();
+    for await (const row of mailboxRows(res, formId, view, searchBatchSize)) {
+      if (res.destroyed) break;
+      if (!matches(unpack(row.fields))) continue;
+      if (total >= offset && rows.length < limit) rows.push(row);
+      total++;
     }
     return { rows, total };
   }
@@ -820,34 +910,24 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     const asOf = nowIso();
     const { workspace, plan } = req.actor;
     const form = await findForm(req.params.id, workspace, folder === "inbox" ? formCounts(asOf, plan) : undefined);
-    const { filter, values } = mailboxFilter(folder, plan, asOf);
-    const mailboxWhere = " WHERE form_id = ?" + filter;
-    const timestamp = folder === "spam" ? "spam_at" : "created_at";
-    const direction = sort === "oldest" ? "ASC" : "DESC";
+    const mailbox = mailboxFilter(folder, plan, asOf);
+    const mailboxWhere = " WHERE form_id = ?" + mailbox.filter;
+    const view = mailboxView(mailbox, { folder, days, delivery, sort }, asOf);
+    const { timestamp, direction } = view;
     const order = `${timestamp} ${direction}, id ${direction}`;
-    const filters = [...values];
-    let where = mailboxWhere;
-    if (days) {
-      where += ` AND ${timestamp} >= ?`;
-      filters.push(new Date(Date.parse(asOf) - days * day).toISOString());
-    }
-    if (delivery) {
-      where += " AND delivery_status = ?";
-      filters.push(delivery);
-    }
+    const where = " WHERE form_id = ?" + view.filter;
     const folderTotal = folder === "inbox" ? form.submission_count : (await db.prepare("SELECT count(*) AS count FROM submissions" + mailboxWhere)
-      .get(form.id, ...values)).count;
+      .get(form.id, ...mailbox.values)).count;
     let rows;
     let total;
     if (q) {
-      ({ rows, total } = await searchMailbox(res, { where: where + ` AND ${timestamp} <= ?`,
-        bindings: [form.id, ...filters, asOf], timestamp, direction, order, limit, offset, q, field }));
+      ({ rows, total } = await searchMailbox(res, form.id, throughTime(view, asOf), { limit, offset, q, field }));
       if (res.destroyed) return;
     } else {
       rows = await db.prepare("SELECT * FROM submissions" + where + " ORDER BY " + order + " LIMIT ? OFFSET ?")
-        .all(form.id, ...filters, limit, offset);
+        .all(form.id, ...view.values, limit, offset);
       total = where === mailboxWhere ? folderTotal : (await db.prepare("SELECT count(*) AS count FROM submissions" + where)
-        .get(form.id, ...filters)).count;
+        .get(form.id, ...view.values)).count;
     }
     const submissions = await viewSubmissions(rows);
     if (!res.destroyed) res.json({ submissions, total, folderTotal, limit, offset, spamHistoryDays: spamHistoryDays(plan) });
@@ -857,30 +937,33 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     await sendMailbox(req, res, parse(inboxListSchema, req.query));
   });
 
-  privateRouter.post("/forms/:id/submissions/search", protectMutation, requireSession, async (req, res) => {
-    const options = parse(inboxSearchSchema, req.body);
-    const { workspace } = req.actor;
+  async function withMailboxSearch(workspace, operation) {
     const workspaceCount = workspaceSearches.get(workspace) ?? 0;
     if (searching >= 4 || workspaceCount >= 2) throw new HttpError(503, "Search is busy. Try again shortly.");
     searching++;
     workspaceSearches.set(workspace, workspaceCount + 1);
     try {
       await consume(db, "inbox-search:" + workspace, 30, perMinute);
-      await sendMailbox(req, res, options);
+      return await operation();
     } finally {
       searching--;
       const remaining = workspaceSearches.get(workspace) - 1;
       if (remaining > 0) workspaceSearches.set(workspace, remaining);
       else workspaceSearches.delete(workspace);
     }
+  }
+
+  privateRouter.post("/forms/:id/submissions/search", protectMutation, requireSession, async (req, res) => {
+    const options = parse(inboxSearchSchema, req.body);
+    await withMailboxSearch(req.actor.workspace, () => sendMailbox(req, res, options));
   });
 
   privateRouter.get("/forms/:id/submissions/export-fields", requireSession, async (req, res) => {
     const asOf = nowIso();
-    const form = await findForm(req.params.id, req.actor.workspace);
+    const form = await findForm(req.params.id, dashboardWorkspace(req));
     const { folder } = parse(mailboxSchema, req.query);
-    const { filter, values } = mailboxFilter(folder, req.actor.plan, asOf);
-    const fields = await exportFieldNames(form.id, filter, values);
+    const fields = await exportFieldNames(res, form.id, mailboxFilter(folder, req.actor.plan, asOf));
+    if (res.destroyed) return;
     res.json({
       columns: [
         ...exportMetadata.map(({ id, label, selected }) => ({ id, label, selected })),
@@ -891,11 +974,11 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   privateRouter.get("/forms/:id/submissions.csv", requireSession, async (req, res) => {
     const asOf = nowIso();
-    const form = await findForm(req.params.id, req.actor.workspace);
+    const form = await findForm(req.params.id, dashboardWorkspace(req));
     const { folder } = parse(mailboxSchema, req.query);
-    const { filter, values } = mailboxFilter(folder, req.actor.plan, asOf);
-    const columns = await fullExportColumns(form.id, filter, values);
-    await sendMailboxCsv(res, form.id, folder, filter, values, columns);
+    const mailbox = mailboxFilter(folder, req.actor.plan, asOf);
+    const columns = await fullExportColumns(res, form.id, mailbox);
+    await sendMailboxCsv(res, form.id, folder, mailbox, columns);
   });
 
   privateRouter.post("/forms/:id/test-submission", protectMutation, requireSession, requireFormManager, async (req, res) => {
@@ -907,7 +990,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
     if (!form || !form.active) throw new HttpError(404, "This form could not be found or is paused.");
     const fields = { name: "Form setup test", email: req.actor.email, subject: "Forms4Web test submission", message };
     const accepted = await acceptSubmission(req, {
-      form, fields, settings: unpack(form.settings), files: [], replyTo: req.actor.email,
+      form, fields, settings: readFormSettings(form.settings), files: [], replyTo: req.actor.email,
       contentBytes: Buffer.byteLength(JSON.stringify(fields)), dashboardTest: true,
     });
     const submissionId = accepted?.submissionId ?? null;
@@ -916,13 +999,28 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
 
   privateRouter.post("/forms/:id/submissions.csv", protectMutation, requireSession, async (req, res) => {
     const asOf = nowIso();
-    const form = await findForm(req.params.id, req.actor.workspace);
+    const workspace = dashboardWorkspace(req);
+    const form = await findForm(req.params.id, workspace);
     const { folder } = parse(mailboxSchema, req.body);
-    const { filter, values } = mailboxFilter(folder, req.actor.plan, asOf);
-    const columns = req.body.mode === "all" && req.body.columns === undefined
-      ? await fullExportColumns(form.id, filter, values)
-      : resolveExportColumns(req.body.columns);
-    await sendMailboxCsv(res, form.id, folder, filter, values, columns);
+    let filters = req.body.filters;
+    if (typeof filters === "string") {
+      try { filters = JSON.parse(filters); }
+      catch { throw new HttpError(400, "Choose valid submission filters to export."); }
+    }
+    const selection = filters === undefined ? null : parse(exportFilterSchema, filters);
+    const mailbox = mailboxFilter(folder, req.actor.plan, asOf);
+    const view = selection ? throughTime(mailboxView(mailbox, { ...selection, folder }, asOf), asOf) : mailbox;
+    const matches = mailboxMatcher(selection?.q, selection?.field);
+
+    async function download() {
+      const columns = req.body.mode === "all" && req.body.columns === undefined
+        ? await fullExportColumns(res, form.id, view, matches)
+        : resolveExportColumns(req.body.columns);
+      await sendMailboxCsv(res, form.id, folder, view, columns, matches);
+    }
+
+    if (matches) await withMailboxSearch(workspace, download);
+    else await download();
   });
 
   privateRouter.get("/forms/:id/submissions/:submissionId", requireSession, async (req, res) => {
@@ -1180,7 +1278,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
       WHERE forms.id = ? AND forms.workspace = ?
     `).get(input.form_id, req.apiKey.workspace);
     if (!form || !form.active) throw new HttpError(404, "This form could not be found or is paused.");
-    const settings = unpack(form.settings);
+    const settings = readFormSettings(form.settings);
     const { ip: visitorIp, user_agent: userAgent, site_url: siteUrl } = input.metadata ?? {};
     const site = siteUrl ? webUrl(siteUrl) : null;
     const source = site ? normalizeDomain(site.href) : null;
@@ -1483,7 +1581,7 @@ export function createForms(config, store, dispatch, auth, readKeys, googleSheet
       SELECT forms.*, workspaces.plan FROM forms JOIN workspaces ON workspaces.id = forms.workspace WHERE access_key = ?
     `).get(key);
     if (!form || !form.active) throw new HttpError(404, "This form could not be found or is paused.");
-    const settings = unpack(form.settings);
+    const settings = readFormSettings(form.settings);
     const source = sourceDomain(req);
     requirePermittedDomain(settings, source);
     const honeypot = Boolean(input.botcheck && !["0", "false"].includes(input.botcheck));

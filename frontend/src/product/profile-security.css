@@ -1,14 +1,3 @@
-.security-section-heading {
-  display: flex;
-  align-items: start;
-  gap: .75rem;
-}
-
-.security-form,
-.security-section > .product-notice {
-  max-width: 34rem;
-}
-
 .security-verification {
   display: grid;
   gap: .65rem;
@@ -30,17 +19,34 @@
   flex: 1 1 13rem;
 }
 
-.security-section .security-password-date {
-  margin-top: .35rem;
-  font-size: .82rem;
+.account-deletion-email,
+.account-deletion-impact {
+  padding: .75rem;
+  border: 1px solid var(--product-border);
+  border-radius: .7rem;
 }
-
-@media (max-width: 440px) {
-  .security-section-heading {
-    gap: .55rem;
-  }
-
-  .security-section-heading > .product-icon-tile {
-    width: 2.2rem;
-  }
+.account-deletion-email {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .65rem;
+  background: var(--product-subtle);
 }
+.account-deletion-email .product-icon-tile { width: 2.25rem; border-radius: .5rem; background: var(--product-surface); color: var(--product-accent); }
+.account-deletion-email > div { display: grid; gap: .08rem; overflow-wrap: anywhere; }
+.account-deletion-email > div > span { color: var(--product-muted); font-size: .78rem; }
+.account-deletion-email strong { font-size: .92rem; }
+
+.account-deletion-code { display: grid; gap: .15rem; }
+.account-deletion-code input[name="code"] {
+  min-height: 3rem;
+  font: 700 1.15rem/1.3 ui-monospace, Menlo, Consolas, monospace;
+  letter-spacing: .2em;
+}
+.account-deletion-code input[aria-invalid="true"] { border-color: var(--product-danger-ink); }
+.account-deletion-code > button { min-height: 2.25rem; justify-self: start; font-size: .85rem; }
+
+.account-deletion-impact { border-color: var(--product-danger-border); background: var(--product-danger-surface); }
+.account-deletion-impact strong { font-size: .87rem; }
+.account-deletion-impact p { margin-top: .2rem; font-size: .84rem; }
+.account-deletion-actions { padding-top: .8rem; border-top: 1px solid var(--product-border); }

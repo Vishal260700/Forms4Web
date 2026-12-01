@@ -304,12 +304,14 @@ export function createDispatch(config, store, googleSheets, formIntegrations, we
         await finish(job, "skipped");
         return;
       }
-      if (webhook.notion) {
-        const canSendNotion = async () => {
+      if (webhook.provider) {
+        const canSendConnection = async () => {
           const current = await currentDelivery();
-          return Boolean(current?.notion && await isActive());
+          return current?.provider === webhook.provider && await isActive();
         };
-        const { status, httpStatus, timedOut } = await formIntegrations.sendNotion(webhook.notion, canSendNotion, Boolean(test));
+        const { status, httpStatus, timedOut } = await formIntegrations.sendConnection[webhook.provider](
+          webhook.connection, canSendConnection, Boolean(test),
+        );
         await finish(job, status, test ? (timedOut ? { timedOut } : webhookHttpResult(httpStatus)) : undefined);
         return;
       }

@@ -47,8 +47,12 @@ export default function ProfileTimeZone({ current, onChoose, onClose }) {
     !searchable.some(option => option.zone.toLowerCase() === typedZone.toLowerCase());
   const typed = canLookUp ? timeZoneInfo(typedZone, today) : null;
 
-  return <WorkspaceDialog title="Choose time zone" description="Search by city, time zone ID, or current UTC offset." onClose={onClose}>
-    {close => <div className="product-fields">
+  return <WorkspaceDialog title="Choose time zone" description="Search by city, time zone ID, or current UTC offset." onClose={onClose}
+    footer={close => <>
+      <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
+      <ProductButton onClick={() => { onChoose(selected); close(); }}>Use time zone</ProductButton>
+    </>}>
+    {() => <div className="product-fields">
       <label>Search time zones<input type="search" value={query} maxLength={80} autoComplete="off"
         onChange={event => setQuery(event.target.value)} data-initial-focus /></label>
       <fieldset className="profile-timezone-options">
@@ -66,10 +70,6 @@ export default function ProfileTimeZone({ current, onChoose, onClose }) {
         ))}
         {!showDevice && !visible.length && !typed && <p className="product-field-hint" role="status">No matching time zones.</p>}
       </fieldset>
-      <div className="product-actions">
-        <ProductButton styleType="secondary" onClick={close}>Cancel</ProductButton>
-        <ProductButton onClick={() => { onChoose(selected); close(); }}>Use time zone</ProductButton>
-      </div>
     </div>}
   </WorkspaceDialog>;
 }

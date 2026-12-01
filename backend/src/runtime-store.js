@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { HttpError } from "./primitives.js";
-import { applicationSchema, archivedFormActivitySchema, demoSubmissionsSchema, detachedGoogleSheetsTabsSchema, openStore, pipelineSchema, smtpUsageSchema, storedPayloads, submissionApiThrottleSchema, telegramConnectionSchema, workspaceActivityMinuteSchema, workspaceIdentitySchema } from "./store.js";
+import { applicationSchema, archivedFormActivitySchema, demoSubmissionsSchema, detachedGoogleSheetsTabsSchema, formCreationReceiptSchema, openStore, pipelineSchema, smtpUsageSchema, storedPayloads, submissionApiThrottleSchema, telegramConnectionSchema, workspaceActivityMinuteSchema, workspaceIdentitySchema } from "./store.js";
 
 const migrationLock = 1_196_991_652;
 const retryable = new Set(["40001", "40P01"]);
@@ -83,11 +83,11 @@ export function runtimeSqliteStore(store) {
   return {
     ...store,
     db,
-    async transaction(operation) {
+    async transaction(operation, { readOnly = false } = {}) {
       if (local.getStore()?.open) throw new Error("A nested database transaction is not supported.");
       return exclusive(async () => {
         const scope = { open: true };
-        sqlite.exec("BEGIN IMMEDIATE");
+        sqlite.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
         try {
           const result = await local.run(scope, operation);
           sqlite.exec("COMMIT");
@@ -173,6 +173,10 @@ export async function openPostgresStore(config) {
         await client.query(workspaceActivityMinuteSchema.replace(/\bINTEGER\b/g, "BIGINT"));
         await client.query("INSERT INTO forms4web_migrations (version) VALUES (13)");
       }
+      if (!(await client.query("SELECT 1 FROM forms4web_migrations WHERE version = 14")).rowCount) {
+        await client.query(formCreationReceiptSchema.replace(/\bINTEGER\b/g, "BIGINT"));
+        await client.query("INSERT INTO forms4web_migrations (version) VALUES (14)");
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
@@ -200,9 +204,10 @@ export async function openPostgresStore(config) {
     close: () => pool.end(),
   };
 
-  async function transaction(operation, { isolation = "serializable" } = {}) {
+  async function transaction(operation, { isolation = "serializable", readOnly = false } = {}) {
     if (local.getStore()?.client) throw new Error("A nested database transaction is not supported.");
-    const begin = isolation === "read committed" ? "BEGIN ISOLATION LEVEL READ COMMITTED" : "BEGIN ISOLATION LEVEL SERIALIZABLE";
+    const begin = readOnly ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+      : isolation === "read committed" ? "BEGIN ISOLATION LEVEL READ COMMITTED" : "BEGIN ISOLATION LEVEL SERIALIZABLE";
     for (let attempt = 0; ; attempt++) {
       const client = await pool.connect();
       const scope = { client };

@@ -319,6 +319,175 @@ test("forms can be organized and duplicated within the owning workspace", async 
   assert.equal((await server.call(originalPath + "/duplicate", { cookie: outsider.cookie, json: {} })).status, 404);
 });
 
+test("form creation and duplication retry safely in the workspace shown to the caller", async t => {
+  const server = await setup();
+  t.after(() => server.close());
+  const { cookie, account } = await signIn(server, "form-creation-retry@example.test");
+  const workspace = account.workspace.id;
+  const requestId = randomUUID();
+  const create = (changes = {}) => server.call("/forms", { cookie, json: {
+    name: "Repair requests", websiteUrl: "workshop.example.test", workspace, requestId,
+    templateSlug: "basic-html-contact-form", ...changes,
+  } });
+  const other = await server.call("/workspace", { cookie, json: { name: "Other workspace" } });
+  assert.equal(other.status, 201);
+  assert.equal((await create()).status, 412);
+  assert.equal((await server.call(`/forms?workspace=${workspace}`, { cookie })).status, 409);
+  const addressPath = `/workspace/notification-addresses?workspace=${workspace}`;
+  assert.equal((await server.call(addressPath, { cookie })).status, 412);
+  assert.equal((await server.call(`/workspace/notification-addresses/request?workspace=${workspace}`, {
+    cookie, json: { email: "wrong-workspace@example.test" },
+  })).status, 412);
+  assert.deepEqual((await server.call("/forms", { cookie })).data.forms, []);
+  await server.call("/workspace/switch", { cookie, json: { id: workspace } });
+
+  const invalid = await create({ websiteUrl: "ftp://workshop.example.test" });
+  assert.equal(invalid.status, 400);
+  const [first, retry] = await Promise.all([create(), create()]);
+  assert.equal(first.status, 201);
+  assert.equal(retry.status, 201);
+  const original = first.data.form;
+  assert.equal(retry.data.form.id, original.id);
+  assert.equal(retry.data.form.accessKey, original.accessKey);
+  assert.equal(original.websiteUrl, "https://workshop.example.test/");
+  assert.equal((await create({ name: "A different intent" })).status, 409);
+
+  const copyRequest = randomUUID();
+  const duplicate = (changes = {}) => server.call(`/forms/${original.id}/duplicate`, { cookie, json: {
+    name: "Workshop intake", workspace, requestId: copyRequest, ...changes,
+  } });
+  assert.equal((await duplicate({ requestId })).status, 409);
+  const copy = await duplicate();
+  assert.equal(copy.status, 201);
+  assert.equal(copy.data.form.templateSlug, original.templateSlug);
+  assert.equal((await duplicate()).data.form.id, copy.data.form.id);
+  assert.notEqual(copy.data.form.accessKey, original.accessKey);
+  assert.deepEqual((await server.call(`/forms?workspace=${workspace}`, { cookie })).data.forms.map(form => form.id), [copy.data.form.id, original.id]);
+
+  assert.equal((await server.call(`/forms/${original.id}`, { cookie, method: "DELETE" })).status, 200);
+  assert.equal((await create()).status, 410);
+  assert.equal((await duplicate()).data.form.id, copy.data.form.id);
+  assert.equal((await server.call(`/forms/${copy.data.form.id}`, { cookie, method: "DELETE" })).status, 200);
+  assert.equal((await duplicate()).status, 410);
+  assert.deepEqual((await server.call("/forms", { cookie })).data.forms, []);
+});
+
+test("reordering a large library preserves migrated ties and writes only changed positions", async t => {
+  const server = await setup();
+  t.after(() => server.close());
+  const { account, cookie } = await signIn(server, "large-library@example.test");
+  const { db, pack } = server.store;
+  const library = Array.from({ length: 507 }, () => randomUUID());
+  const insert = db.prepare(`
+    INSERT INTO forms (id, workspace, access_key, name, recipient_email, settings, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const now = Date.now();
+  for (const [position, id] of library.entries()) {
+    insert.run(id, account.workspace.id, randomUUID(), `Form ${position}`, account.user.email, pack({}), new Date(now - position).toISOString());
+  }
+  db.exec(`
+    CREATE TEMP TABLE form_order_writes (form_id TEXT);
+    CREATE TEMP TRIGGER log_form_order AFTER UPDATE OF sort_order ON forms
+    BEGIN INSERT INTO form_order_writes (form_id) VALUES (NEW.id); END;
+  `);
+  const writes = () => db.prepare("SELECT count(*) AS count FROM form_order_writes").get().count;
+  const move = (id, relativeTo, placement) => server.call(`/forms/${id}/reorder`, { cookie, json: { relativeTo, placement } });
+
+  const unchanged = await move(library[0], library[1], "before");
+  assert.equal(unchanged.status, 200);
+  assert.deepEqual(unchanged.data.forms.map(form => form.id), library);
+  assert.equal(writes(), 0);
+
+  const first = library.at(-1);
+  const changed = await move(first, library[0], "before");
+  assert.equal(changed.status, 200);
+  assert.deepEqual(changed.data.forms.map(form => form.id), [first, ...library.slice(0, -1)]);
+  assert.equal(writes(), library.length - 1);
+  db.exec("DELETE FROM form_order_writes");
+
+  const original = await move(first, library.at(-2), "after");
+  assert.equal(original.status, 200);
+  assert.deepEqual(original.data.forms.map(form => form.id), library);
+  assert.equal(writes(), library.length);
+  db.exec("DELETE FROM form_order_writes");
+
+  const neighbors = await move(library[0], library[1], "after");
+  assert.equal(neighbors.status, 200);
+  assert.deepEqual(neighbors.data.forms.map(form => form.id), [library[1], library[0], ...library.slice(2)]);
+  assert.equal(writes(), 2);
+});
+
+test("forms with incomplete stored settings use defaults for editing, copying, and submission", async t => {
+  const server = await setup();
+  t.after(() => server.close());
+  const { cookie } = await signIn(server, "stored-settings@example.test");
+  const original = await createForm(server, cookie, "Older contact form");
+  const { db, pack } = server.store;
+  const replaceSettings = db.prepare("UPDATE forms SET settings = ? WHERE id = ?");
+  const formPath = "/forms/" + original.id;
+  const submit = (key, host = "local.example.test") => server.call("/submit/" + key, {
+    origin: "https://" + host, json: { message: "Contact form test" },
+  });
+
+  replaceSettings.run(pack({ websiteUrl: "https://local.example.test/contact" }), original.id);
+  const submitted = await submit(original.accessKey);
+  assert.equal(submitted.status, 200);
+  assert.ok(submitted.data.submissionId);
+
+  const copy = await server.call(formPath + "/duplicate", { cookie, json: {} });
+  assert.equal(copy.status, 201);
+  assert.equal(copy.data.form.websiteUrl, "https://local.example.test/contact");
+  assert.ok((await submit(copy.data.form.accessKey)).data.submissionId);
+
+  const edit = (name, starred) => server.call(formPath, { method: "PATCH", cookie, json: { name, starred } });
+  const updated = await edit("Renamed older form", true);
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.form.captchaProvider, "none");
+  assert.equal(updated.data.form.starred, true);
+
+  replaceSettings.run(pack({ domains: ["local.example.test"], captchaProvider: "hcaptcha", captchaSiteKey: "site", captchaSecret: "fixture" }), original.id);
+  const protectedForm = await edit("Renamed protected form", false);
+  assert.equal(protectedForm.status, 200);
+  assert.equal(protectedForm.data.form.captchaProvider, "hcaptcha");
+  assert.equal(protectedForm.data.form.hasCaptchaSecret, true);
+  assert.equal((await submit(original.accessKey, "other.example.test")).status, 403);
+  assert.equal((await submit(original.accessKey)).status, 400);
+});
+
+test("stale linked email confirmations cannot cancel a fresh code or a newly verified recipient", async t => {
+  const server = await setup();
+  t.after(() => server.close());
+  const { cookie } = await signIn(server, "linked-owner@example.test");
+  const address = "linked-inbox@example.test";
+  const path = "/workspace/notification-addresses";
+  const request = () => server.call(path + "/request", { cookie, json: { email: address } });
+  const remove = revision => server.call(path, { method: "DELETE", cookie, json: { email: address, revision } });
+
+  const first = await request();
+  assert.equal(first.status, 200);
+  const old = first.data.pending[0];
+  assert.equal(old.email, address);
+  assert.match(old.removalRevision, /^[a-zA-Z0-9_-]{43}$/);
+  const resent = await request();
+  assert.equal(resent.status, 200);
+  const recent = resent.data.pending[0];
+  assert.notEqual(recent.removalRevision, old.removalRevision);
+  assert.equal((await remove(old.removalRevision)).status, 409);
+
+  const verified = await server.call(path + "/verify", { cookie, json: { email: address, code: resent.data.devCode } });
+  assert.equal(verified.status, 200);
+  assert.equal((await remove(recent.removalRevision)).status, 409);
+  const summary = await server.call(path, { cookie });
+  const linked = summary.data.addresses.find(entry => entry.email === address);
+  assert.equal(linked.member, false);
+  assert.notEqual(linked.removalRevision, recent.removalRevision);
+  assert.deepEqual(summary.data.pending, []);
+  const removed = await remove(linked.removalRevision);
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.addresses.some(entry => entry.email === address), false);
+});
+
 test("a form keeps its selected template when reopened, edited, or duplicated", async t => {
   const server = await setup();
   t.after(() => server.close());
@@ -425,7 +594,9 @@ test("workspace dashboard daily activity applies date boundaries, tenant scope a
     { id: second.id, name: second.name, active: true, createdAt: second.createdAt, submissionCount: secondCount },
     { id: first.id, name: first.name, active: true, createdAt: first.createdAt, submissionCount: firstCount },
   ];
-  assert.deepEqual((await server.call(dashboardOverview, { cookie })).data.forms, overviewForms(0, 0));
+  const initialOverview = (await server.call(dashboardOverview, { cookie })).data;
+  assert.equal(initialOverview.formCount, 2);
+  assert.deepEqual(initialOverview.forms, overviewForms(0, 0));
   const submit = (form, fields) => server.call("/submit", { json: { access_key: form.accessKey, ...fields } });
   assert.equal((await submit(first, { message: "Accepted entry" })).status, 200);
   assert.equal((await submit(first, { message: "Filtered entry", botcheck: "filled" })).status, 200);
@@ -460,6 +631,11 @@ test("workspace dashboard daily activity applies date boundaries, tenant scope a
   ] };
   assert.deepEqual((await getActivity(7)).data, week);
   assert.deepEqual((await getActivity(30)).data, month);
+  const dashboardWeek = await server.call(dashboardOverview + "&days=7", { cookie });
+  assert.deepEqual(dashboardWeek.data.dailyActivity, week);
+  assert.equal(dashboardWeek.data.totalSubmissions, 2);
+  assert.equal(dashboardWeek.data.usage.used, 2);
+  assert.equal((await server.call(dashboardOverview + "&days=31", { cookie })).status, 400);
   assert.deepEqual((await getActivity(30, outside.cookie)).data.days, [{ date: date(0), submissions: 1, spam: 0 }]);
   const { data: monthly } = await server.call("/dashboard", { cookie });
   assert.equal(monthly.totalSubmissions, 2);
@@ -473,7 +649,7 @@ test("workspace dashboard daily activity applies date boundaries, tenant scope a
   assert.deepEqual((await getActivity(7)).data, week);
   assert.deepEqual((await server.call("/dashboard", { cookie })).data, monthly);
   const { data: { usage } } = await server.call(`/dashboard/usage?workspace=${workspace}`, { cookie });
-  assert.deepEqual((await server.call(dashboardOverview, { cookie })).data, { ...monthly, usage, forms: [] });
+  assert.deepEqual((await server.call(dashboardOverview, { cookie })).data, { ...monthly, usage, formCount: 0, forms: [] });
 });
 
 test("dashboard and billing anchor monthly usage to the same UTC period", async t => {
@@ -530,13 +706,14 @@ test("dashboard moves activity across local day and month boundaries while prese
   await db.prepare("UPDATE usage SET count = count + 3 WHERE workspace = ? AND period = '2026-05'").run(workspace);
   await db.prepare("UPDATE form_activity_daily SET submissions = submissions + 3 WHERE form_id = ? AND event_day = '2026-05-31'").run(form.id);
   const localDays = "/dashboard/activity?days=7&timeZone=Asia%2FKolkata";
-  const localMonths = "/dashboard?include=overview&timeZone=Asia%2FKolkata";
+  const localMonths = "/dashboard?include=overview&days=7&timeZone=Asia%2FKolkata";
   const dayRows = [
     { date: "2026-05-31", submissions: 4, spam: 0 },
     { date: "2026-06-01", submissions: 1, spam: 1 },
   ];
   assert.deepEqual((await server.call(localDays, { cookie })).data, { start: "2026-05-26", end: "2026-06-01", days: dayRows });
   const { data: summary } = await server.call(localMonths, { cookie });
+  assert.deepEqual(summary.dailyActivity, { start: "2026-05-26", end: "2026-06-01", days: dayRows });
   assert.equal(summary.activityPeriod, "2026-06");
   assert.deepEqual(summary.activity, [
     { period: "2026-05", submissions: 4, spam: 0 },
@@ -654,6 +831,64 @@ test("CSV exports the full folder or only the chosen columns", async t => {
   const fullLines = pagedFull.data.trimEnd().split("\r\n");
   assert.equal(fullLines.length, 57);
   assert.match(fullLines.at(-1), /Batch entry 0/);
+});
+
+test("filtered CSV exports match mailbox search across pages and preserve its date order", async t => {
+  const server = await setup({ RUNTIME_ROLE: "api", DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+  t.after(() => server.close());
+  const { account, cookie } = await signIn(server, "filtered-csv@example.test");
+  const form = await createForm(server, cookie, "Filtered export");
+  const base = `/forms/${form.id}/submissions`;
+  const { db, pack } = server.store;
+  const now = Date.now();
+  const date = days => new Date(now + days * day).toISOString();
+  const insert = db.prepare(`INSERT INTO submissions (id, form_id, fields, created_at, expires_at, spam_at, delivery_status)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const add = (id, fields, { created = -2, expires = 30, spam = null, status = "delivered" } = {}) =>
+    insert.run(id, form.id, pack(fields), date(created), date(expires), spam === null ? null : date(spam), status);
+  for (let index = 0; index < 55; index++) {
+    add(`matching-${String(index).padStart(2, "0")}`, { name: `Match ${index}`, message: "Résumé target" });
+  }
+  add("wrong-field", { name: "Wrong field", message: "Other", outsideOnly: "Résumé target" });
+  add("failed", { name: "Failed delivery", message: "Résumé target" }, { status: "failed" });
+  add("older", { name: "Outside dates", message: "Résumé target" }, { created: -9 });
+  add("expired", { name: "Expired", message: "Résumé target" }, { expires: -1 });
+  add("spam-first", { name: "Flagged first", message: "Résumé target" }, { created: -5, spam: -4, status: "quarantined" });
+  add("spam-second", { name: "Flagged second", message: "Résumé target" }, { created: -10, spam: -1, status: "quarantined" });
+  add("old-spam", { name: "Flagged outside dates", message: "Résumé target" }, { created: -12, spam: -9, status: "quarantined" });
+
+  const filters = { sort: "oldest", days: 7, delivery: "delivered", q: "  RE\u0301SUME\u0301 target  ", field: "message" };
+  const page = await server.call(base + "/search", { cookie, json: { ...filters, limit: 1, offset: 51 } });
+  assert.equal(page.status, 200);
+  assert.equal(page.data.total, 55);
+  assert.deepEqual(page.data.submissions.map(row => row.id), ["matching-51"]);
+
+  const downloadPath = base + `.csv?response=frame&workspace=${account.workspace.id}`;
+  const columns = ["field:name", "meta:delivery_status"];
+  const hiddenForm = new URLSearchParams({ folder: "inbox", columns: JSON.stringify(columns), filters: JSON.stringify(filters) });
+  const selected = await server.call(downloadPath, { method: "POST", origin: appOrigin, cookie, body: hiddenForm });
+  assert.equal(selected.status, 200);
+  assert.deepEqual(selected.data.trimEnd().split("\r\n"), [
+    '"name","Delivery status"', ...Array.from({ length: 55 }, (_, index) => `"Match ${index}","delivered"`),
+  ]);
+
+  const download = json => server.call(downloadPath, { cookie, json });
+  const matching = await download({ mode: "all", filters });
+  assert.equal(matching.status, 200);
+  assert.equal(matching.data.trimEnd().split("\r\n").length, 56);
+  assert.doesNotMatch(matching.data, /outsideOnly|Expired/);
+  const full = await download({ mode: "all" });
+  assert.equal(full.status, 200);
+  assert.match(full.data, /outsideOnly/);
+  assert.doesNotMatch(full.data, /Expired|Flagged/);
+
+  const spam = await download({ folder: "spam", columns: ["field:name"], filters: { ...filters, delivery: "quarantined" } });
+  assert.equal(spam.status, 200);
+  assert.equal(spam.data, '"name"\r\n"Flagged first"\r\n"Flagged second"\r\n');
+  assert.equal((await download({ columns, filters: { offset: 1 } })).status, 400);
+  assert.equal((await download({ columns, filters: { field: "message" } })).status, 400);
+  assert.equal((await server.call(base + `.csv?workspace=${randomUUID()}`, { cookie, json: { columns, filters } })).status, 409);
+  assert.equal((await server.call(base + `/export-fields?workspace=${randomUUID()}`, { cookie })).status, 409);
 });
 
 test("dashboard history filters retained submissions consistently across forms, inbox, and CSV", async t => {

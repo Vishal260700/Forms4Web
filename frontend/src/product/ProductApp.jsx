@@ -11,11 +11,10 @@ import { ProfilePage } from './WorkspaceAccount';
 import { LinkedEmailsPage } from './WorkspaceLinkedEmails';
 import WorkspaceDashboard from './WorkspaceDashboard';
 import WorkspaceFiles, { WorkspaceFileLink } from './WorkspaceFiles';
-import WorkspaceInvitation from './WorkspaceInvitation';
+import WorkspaceInvitation, { WorkspaceInvitations } from './WorkspaceInvitation';
 import WorkspaceOnboarding from './WorkspaceOnboarding';
 import WorkspaceShell from './WorkspaceShell';
 import BillingPage from './WorkspaceBilling';
-import { WorkspaceSettingsPage } from './WorkspaceSettings';
 import TeamPage from './WorkspaceTeam';
 import './product.css';
 
@@ -31,7 +30,7 @@ const workspaceTitles = new Map([
   ['/app/files', 'File manager'],
   ['/app/billing', 'Billing & usage'],
   ['/app/account/team', 'Team management'],
-  ['/app/workspace', 'Workspace settings'],
+  ['/app/invitations', 'Workspace invitations'],
   ['/app/account/emails', 'Linked emails'],
   ['/app/account/profile', 'My account'],
   ['/app/api-keys', 'API keys'],
@@ -128,7 +127,7 @@ function AuthPage({ onAuth }) {
         <div className="product-auth-card">
           <span className="product-icon-tile" data-color="lavender"><Mail size={24} aria-hidden="true" /></span>
           <h1>{challenge ? 'Check your email' : invited ? 'Join a workspace' : creating ? 'Create your first form' : 'Sign in to Forms4Web'}</h1>
-          {authOptions && <p>{challenge ? <>Enter the six-digit code for <strong>{email}</strong>.</> : invited ? 'Sign in with the account that received the invitation.' : googleOnly ? 'Sign in with your Google account to open your workspace.' : usingPassword ? 'Use the password set in your account security settings.' : creating ? 'Verify your email to create a form and get your access key.' : 'Use a one-time email code to open your workspace.'}</p>}
+          {authOptions && <p>{challenge ? <>Enter the six-digit code for <strong>{email}</strong>.</> : invited ? 'Sign in with the account that received the invitation.' : googleOnly ? 'Sign in with your Google account to open your workspace.' : usingPassword ? 'Use the password set in My account.' : creating ? 'Verify your email to create a form and get your access key.' : 'Use a one-time email code to open your workspace.'}</p>}
           {params.get('account') === 'deletion-scheduled' && <ProductNotice>Account deletion has been scheduled for 30 days from now.</ProductNotice>}
           {pathname === '/app/forms' && params.get('google-sheets') === 'restart' && <p className="product-inline-note">Sign in to return to your forms and restart Google Sheets setup.</p>}
           <ProductNotice error={optionsError || error || (!challenge && googleSignInMessages.get(params.get('google')))} />
@@ -174,8 +173,9 @@ export default function ProductApp() {
   const sessionVersion = useRef(0);
   const { data, loading, error, reload } = useProductResource('/me');
   const session = sessionOverride === undefined ? data : sessionOverride;
-  const onboarding = session?.onboarding && !invitationPath.test(pathname);
-  const forms = useProductResource(session && !onboarding ? '/forms' : null, session?.workspace.id);
+  const reviewingInvitation = invitationPath.test(pathname) || pathname.replace(/\/+$/, '') === '/app/invitations';
+  const onboarding = session?.onboarding && !reviewingInvitation;
+  const forms = useProductResource(session && !onboarding ? `/forms?${new URLSearchParams({ workspace: session.workspace.id })}` : null, session?.workspace.id);
   const title = onboarding ? 'Workspace setup' : session ? workspaceTitle(pathname, forms.data?.forms) : loading ? 'Workspace' : 'Sign in';
   useEffect(() => {
     document.title = `${title} · Forms4Web`;
@@ -209,22 +209,22 @@ export default function ProductApp() {
     <ProductDateProvider timezone={session.user.timezone}>
       <WorkspaceShell session={session} forms={forms.data?.forms || []} onSession={updateSession}>
         <Routes key={session.workspace.id}>
-          <Route index element={<WorkspaceDashboard workspace={session.workspace} formsResource={forms} />} />
+          <Route index element={<WorkspaceDashboard workspace={session.workspace} formsResource={forms} onSession={updateSession} onRefresh={refreshSession} />} />
           <Route path="dashboard" element={<Navigate to="/app" replace />} />
           <Route path="new" element={<LegacyCreateForm canManage={session.workspace.canManageForms} />} />
           <Route path="invite/:id" element={<WorkspaceInvitation session={session} onSession={updateSession} />} />
-          <Route path="forms" element={<FormsLibrary session={session} onChanged={refreshSession} />} />
+          <Route path="invitations" element={<WorkspaceInvitations session={session} />} />
+          <Route path="forms" element={<FormsLibrary session={session} formsResource={forms} onSession={updateSession} onChanged={refreshSession} />} />
           <Route path="forms/:id/:tab?" element={<FormWorkspace session={session} onChanged={refreshSession} onSession={updateSession} />} />
           <Route path="files" element={<WorkspaceFiles session={session} onChanged={refreshSession} />} />
           <Route path="files/:fileId" element={<WorkspaceFileLink session={session} onSession={updateSession} />} />
           <Route path="team" element={<Navigate to="/app/account/team" replace />} />
           <Route path="account/team" element={<TeamPage session={session} />} />
-          <Route path="workspace" element={<WorkspaceSettingsPage session={session} onSession={updateSession} />} />
-          <Route path="billing" element={<BillingPage session={session} onRefresh={refreshSession} />} />
+          <Route path="billing" element={<BillingPage session={session} onSession={updateSession} onRefresh={refreshSession} />} />
           <Route path="account" element={<Navigate to="/app/account/profile" replace />} />
           <Route path="account/api-keys" element={<Navigate to="/app/api-keys" replace />} />
-          <Route path="account/security" element={<Navigate to="/app/account/profile#security" replace />} />
-          <Route path="account/preferences" element={<Navigate to="/app/account/profile#preferences" replace />} />
+          <Route path="account/security" element={<Navigate to="/app/account/profile" replace />} />
+          <Route path="account/preferences" element={<Navigate to="/app/account/profile#notifications" replace />} />
           <Route path="account/emails" element={<LinkedEmailsPage session={session} />} />
           <Route path="account/profile" element={<ProfilePage session={session} onSession={updateSession} />} />
           <Route path="api-keys" element={session.workspace.role === 'owner' ? <WorkspaceApiKeys session={session} /> : <Navigate to="/app" replace />} />

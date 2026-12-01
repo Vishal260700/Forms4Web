@@ -126,7 +126,7 @@ const gettingStarted = [
       'Workspace owners can open Billing & usage to see payment status and scheduled cancellation. Choose Refresh billing after returning from Stripe to reload subscription status and invoices. The workspace plan updates when Forms4Web receives confirmation from Stripe.',
       'Eligible Pro workspaces with add-ons can select Review Agency upgrade to keep their current billing cycle and add-ons. Check the estimated charge or credit before confirming. If Stripe requests payment, use Resume Agency upgrade to find the invoice and check the status. Contact support for other plan changes that the portal cannot make.',
     ], links(['Open billing', '/app/billing'])),
-    section('Workspace members and automation', 'Pro and Agency workspace owners can invite teammates. Open the invitation link with the email address that received it, then select Open workspace. On Starter, Pro, and Agency, connect a webhook to deliver submissions to an endpoint you manage.', links(['Webhook setup', '/docs/integrations'], ['Open workspace settings', '/app/team'])),
+    section('Workspace members and automation', 'Pro and Agency workspace owners can invite teammates. Open the invitation link with the email address that received it, then select Open workspace. On Starter, Pro, and Agency, connect a webhook to deliver submissions to an endpoint you manage.', links(['Webhook setup', '/docs/integrations'], ['Open team settings', '/app/account/team'])),
   ]),
   doc('examples', 'Form examples', 'Try a working pattern, then copy and adapt its source.', [
     section('Begin with HTML', 'Use the standard form if a full-page confirmation works for your visitors. The raw example has the smallest set of fields. The grid example keeps the same request format and changes the layout.', links(['Basic contact form', '/examples/basic-html-contact-form'], ['Responsive two-column form', '/examples/multi-column-contact-form'], ['Unstyled form', '/examples/raw-contact-form'])),
@@ -172,7 +172,12 @@ const gettingStarted = [
       'Each new submission creates a database page. The title uses the form name, and the page body contains the timestamp, submission ID, and form fields. Long responses may be shortened in Notion. The full response and any attached files remain in the form inbox.',
       'Forms4Web retries explicit rate limits for submission delivery. If a request times out or returns an ambiguous error, check the Notion database for the submission ID before manually creating a replacement page.',
     ], links(['Notion setup guide', '/integrations/notion'])),
-    section('Build a workflow', 'For Airtable or another service, point the JSON webhook at a workflow engine or server you control. Map only the fields the destination needs and store its credentials in the workflow.', links(['Browse integrations', '/integrations'])),
+    section('Connect Airtable', [
+      'Create a single line text field for the submission ID and a plain long text field for the response JSON. Give an Airtable personal access token access to the base with the schema.bases:read and data.records:write scopes.',
+      'In the form’s Integrations tab, choose Airtable. Enter the token, base ID, table ID, and the names or IDs of the required columns. Optionally map form fields to additional text columns. Use Send test to check write access and see a sample record.',
+      'Forms4Web uses the submission ID to update the same record on retry. A response that exceeds Airtable’s 100,000-character text limit stays in the inbox and shows a failed delivery. File attachments stay in Forms4Web. Edit the destination to rotate the token or pause delivery without disconnecting it.',
+    ], links(['Airtable setup guide', '/integrations/airtable'])),
+    section('Build a workflow', 'For other services, point the JSON webhook at a workflow engine or server you control. Map only the fields the destination needs and store its credentials in the workflow.', links(['Browse integrations', '/integrations'])),
   ]),
 ];
 
@@ -289,7 +294,10 @@ const { submissions, total } = await response.json();`)),
       'Use Search submissions to find matching field values across every page of the selected Inbox or Spam folder. Choose a field under Search in to limit results to that field. From a signed-in session, send POST /api/forms/{formId}/submissions/search with q and optional field, folder, sort, days, delivery, limit, and offset in the JSON body. Pass the exact field name when specifying field. Search ignores letter case, applies the folder’s history window, and returns a total for the matching submissions.',
     ]),
     section('Read one entry or download an attachment', 'With a signed-in session, GET /api/forms/{formId}/submissions/{submissionId} returns an entry within its folder’s history window. Attachment entries give a file ID, name, content type, and size. Download a file at /api/forms/{formId}/submissions/{submissionId}/attachments/{fileId} using the same session.'),
-    section('CSV export', 'Select Export in Inbox or Spam to pick columns, or Download full CSV to include identifiers, timestamps, delivery states, and the original fields as JSON. Both downloads cover the selected folder’s history window, including entries outside the current table filters. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.', links(['Open the workspace', '/app'])),
+    section('CSV export', [
+      'Select Export in Inbox or Spam to pick columns. Use table columns copies the visible columns and their order. When a search, filter, or oldest-first order is active, choose Matching submissions to export across all pages in that date order, or choose the full folder.',
+      'Download full CSV includes the entire available folder with identifiers, timestamps, delivery states, and the original fields as JSON. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.',
+    ], links(['Open the workspace', '/app'])),
   ]),
   doc('troubleshooting', 'Troubleshoot a form', 'Find common failures by checking the request, inbox, and delivery status.', [
     section('Check the published page', 'Inspect the page where visitors submit. Confirm the action uses the expected Forms4Web origin, the method is POST, and the hidden access_key matches the active form. For a key replacement, deploy the new markup before testing again.'),

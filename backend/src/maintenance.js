@@ -1,7 +1,7 @@
 import { purgeAccountDeletions } from "./account-security.js";
 import { enqueueAccountUsageEmails } from "./account-usage-email.js";
 import { analyticsHistoryDays } from "./analytics.js";
-import { day } from "./config.js";
+import { day, expiredInvitationRetention } from "./config.js";
 
 const drainInterval = 500;
 const normalInterval = 60_000;
@@ -16,10 +16,11 @@ const retentionRules = [
   ["sessions", "digest", "expires_at", "timestamp"],
   ["google_sheets_oauth_states", "state_digest", "expires_at", "timestamp"],
   ["telegram_connection_proofs", "proof_id", "expires_at", "timestamp"],
-  ["invitations", "id", "expires_at", "timestamp"],
+  ["invitations", "id", "expires_at", "invitations"],
   ["accepted_workspace_invitation_links", "token", "expires_at", "timestamp"],
   ["notification_addresses", "workspace, email", "expires_at", "timestamp", "verified_at IS NULL"],
   ["submission_receipts", "form_id, key_digest", "expires_at", "timestamp"],
+  ["form_creation_receipts", "workspace, user_id, request_id", "expires_at", "timestamp"],
   ["demo_submissions", "session_digest", "expires_at", "timestamp"],
   ["rate_limits", "bucket, starts_at", "starts_at", "rate"],
   ["billing_events", "id", "received_at", "billing"],
@@ -41,7 +42,7 @@ export function createMaintenance(store, dispatch, { clock = Date.now, keepAlive
   const { db } = store;
   const lock = db.dialect === "postgres" ? " FOR UPDATE SKIP LOCKED" : "";
   const retention = retentionRules.map(([table, key, expires, cutoff, filter, limit = defaultBatchSize]) => {
-    const comparison = ["timestamp", "submissions"].includes(cutoff) ? "<=" : "<";
+    const comparison = ["timestamp", "submissions", "invitations"].includes(cutoff) ? "<=" : "<";
     const extra = filter ? " AND " + filter : "";
     const statement = db.prepare(`
       DELETE FROM ${table} WHERE (${key}) IN (
@@ -76,6 +77,7 @@ export function createMaintenance(store, dispatch, { clock = Date.now, keepAlive
     const utc = new Date(now);
     const cutoff = {
       timestamp: now,
+      invitations: now - expiredInvitationRetention,
       rate: now - 2 * day,
       billing: now - 90 * day,
       reconciliation: now - 5 * 60_000,

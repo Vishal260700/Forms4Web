@@ -1,9 +1,7 @@
 import { proUploadLimits } from "../product/browser-upload-example.js";
-import { installationExamples } from "../product/form-installation.js";
+import { exampleAccessKey as accessKey, exampleFormOrigin as origin, installationExamples, templateAsyncScript } from "../product/form-installation.js";
 
-const origin = "https://forms.yourdomain.com";
 const endpoint = `${origin}/api/submit`;
-const accessKey = "YOUR_FORM_ACCESS_KEY";
 
 const providerDocs = {
   slack: "https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/",
@@ -33,36 +31,6 @@ ${fields}
   <button type="submit">${button}</button>
 ${status ? '  <p role="status"></p>\n' : ""}</form>`;
 }
-
-const asyncScript = `<script type="module">
-  const form = document.querySelector("#contact");
-  const button = form.querySelector('button[type="submit"]');
-  const status = form.querySelector('[role="status"]');
-
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    button.disabled = true;
-    status.textContent = "Sending…";
-
-    try {
-      const response = await fetch(form.action, {
-        method: "POST",
-        headers: { Accept: "application/json" },
-        body: new FormData(form),
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result?.success) {
-        throw new Error(result?.error || "The form could not be sent.");
-      }
-      form.reset();
-      status.textContent = "Message received.";
-    } catch (error) {
-      status.textContent = error.message || "Please try again.";
-    } finally {
-      button.disabled = false;
-    }
-  });
-</script>`;
 
 const relayPayload = `{
   "id": "submission_123",
@@ -252,7 +220,9 @@ const reactForm = `export default function Contact() {
   );
 }`;
 
-const scriptForm = form(contactFields, { id: "contact", status: true }) + "\n\n" + asyncScript;
+const scriptFormMarkup = form(contactFields, { id: "contact", status: true });
+const templateCode = (markup, ajax) => ajax ? `${markup}\n\n${templateAsyncScript()}` : markup;
+const scriptForm = templateCode(scriptFormMarkup, true);
 
 const platformRows = [
   ["nextjs", "Next.js", "Frameworks", "Choose a native JSX form for a static export. If you already deploy a Next.js server, you can also forward requests from a Server Action.", "Use the native form in a Server Component or a static export. Add a Client Component boundary if you use React state or an onSubmit handler. A Server Action requires a server runtime.", reactForm, "jsx", providerDocs.next],
@@ -328,10 +298,11 @@ export const integrations = [
     text("Connect and test", "In Forms4Web, open the paid form’s Integrations tab and choose Notion. Enter the internal connection token and data source ID. Use Send test to create a sample page and check that it appears in the database."),
     text("Find your submissions", "Each new response creates a page. Form fields, the timestamp, and the submission ID appear in the page body. Open the Forms4Web inbox for the full response and any attached files."),
   ], { sources: ["https://developers.notion.com/guides/connections-and-tokens/internal-connections", "https://developers.notion.com/reference/retrieve-a-data-source"], icon: "notion" }),
-  item("airtable", "Airtable", "Plan a workflow that creates structured Airtable records from form responses.", "Automation guide", [
-    text("Define the target table", "Set up the required Airtable fields and choose whether values should remain as submitted or follow internal categories."),
-    text("Connect a workflow", "Give your own automation connection only the base access it needs. Create a sample record and verify that optional fields are handled as planned."),
-  ], { sources: ["https://airtable.com/developers/web/api/introduction"], icon: "airtable" }),
+  item("airtable", "Airtable", "Save new form submissions as records in an Airtable table.", "Form integration", [
+    text("Prepare the table", "Create a single line text column for the submission ID and a plain long text column for the response JSON. Create a personal access token with schema.bases:read and data.records:write scopes and grant it access to this base."),
+    text("Connect and map fields", "Open Airtable in the form’s Integrations tab. Enter the token, base ID, table ID, and the existing column names or field IDs. Add mappings to copy form fields such as name and email into their own text columns."),
+    text("Verify the connection", "Send a test from the destination and confirm that Airtable contains the sample record. Forms4Web uses the submission ID to find the same record on retry. Attachments stay available in the form inbox."),
+  ], { sources: ["https://support.airtable.com/articles/4688931572-finding-airtable-ids", "https://airtable.com/developers/web/api/update-multiple-records"], icon: "airtable" }),
 ];
 
 const wizardScript = `<script type="module">
@@ -426,7 +397,7 @@ const maskedPhone = form(`${contactFields}
 
 const templateRows = [
   ["basic-html-contact-form", "A simple contact form", "A compact inquiry form with a name, an email, and a message.", "HTML", "Paste the markup into your page and style each control with your existing classes. The browser visits a confirmation page after a successful post.", form()],
-  ["ajax-contact-form", "Contact form with inline feedback", "An asynchronous submission keeps visitors on the contact page while showing its progress.", "JavaScript", "Paste the form and script together. The submit button stays disabled only while the request is in flight, and a failed request preserves the fields.", scriptForm],
+  ["ajax-contact-form", "Contact form with inline feedback", "An asynchronous submission keeps visitors on the contact page while showing its progress.", "JavaScript", "Paste the form and script together. The submit button stays disabled only while the request is in flight, and a failed request preserves the fields.", scriptFormMarkup, true],
   ["multi-step-nps-form", "Two-step recommendation score", "Collect a recommendation score and an optional explanation in a short survey.", "JavaScript", "The first step validates scores from zero through ten. A back button lets respondents update the score without losing their comment.", wizard(
     '    <label>How likely are you to recommend us? <input name="score" type="number" min="0" max="10" required></label>',
     '    <label>What influenced your score? <textarea name="reason" rows="4"></textarea></label>',
@@ -437,7 +408,7 @@ const templateRows = [
     '    <label>Work email <input name="email" type="email" autocomplete="email" required></label>',
     "Send inquiry",
   )],
-  ["javascript-form-validation", "Contact form with constraint validation", "Combine required fields and browser validation with an inline submission result.", "JavaScript", "Add constraints that reflect the kind of responses you need. The message in this example accepts between ten and four thousand characters.", form(contactFields.replace('rows="5" maxlength="4000"', 'rows="5" minlength="10" maxlength="4000"'), { id: "contact", status: true }) + "\n\n" + asyncScript],
+  ["javascript-form-validation", "Contact form with constraint validation", "Combine required fields and browser validation with an inline submission result.", "JavaScript", "Add constraints that reflect the kind of responses you need. The message in this example accepts between ten and four thousand characters.", form(contactFields.replace('rows="5" maxlength="4000"', 'rows="5" minlength="10" maxlength="4000"'), { id: "contact", status: true }), true],
   ["contact-form-popup-widget", "Contact dialog", "Keep the form available behind a Contact button on a busy page.", "HTML and JavaScript", "The native dialog makes the page behind it inactive while open. Verify Escape, the close button, and focus return from a keyboard.", dialogForm("Contact us")],
   ["popover-feedback-widget", "Small feedback panel", "Collect a short note from anywhere on your site without leaving a form visible all the time.", "HTML", "Place the feedback button where keyboard users can find it. The Popover API opens the panel without blocking the rest of the page. Email is optional.", feedbackPopover()],
   ["file-upload-form", "Contact form with a supporting file", "Collect a document or picture alongside a message when attachments are configured.", "HTML", "Use this on an endpoint configured to accept attachments. The accept attribute filters the file picker, and your receiving service must still enforce size and type limits.", form(attachmentFields, { multipart: true })],
@@ -460,17 +431,17 @@ ${form().replace("<form ", '<form class="theme-contact" ')}`],
   ["raw-contact-form", "Unstyled email and message form", "The fewest moving parts needed to accept a simple message.", "HTML", "Use this markup to check your endpoint before adding styles and scripts. Every visible input that you want to receive needs a stable name.", form('  <label>Email <input name="email" type="email" required></label>\n  <label>Message <textarea name="message" required></textarea></label>')],
 ];
 
-export const templates = templateRows.map(([slug, title, summary, category, instructions, snippet]) =>
+export const templates = templateRows.map(([slug, title, summary, category, instructions, markup, ajax = false]) =>
   item(slug, title, summary, category, [
     text("Use this template", instructions),
-    code("Copy the code", recipientSetup, snippet),
-  ]),
+    code("Copy the code", recipientSetup, templateCode(markup, ajax)),
+  ], { installation: { markup, ajax, attachments: markup.includes('type="file"') } }),
 );
 
 export const examples = [
-  ...templateRows.map(([slug, title, summary, category, instructions, snippet]) =>
+  ...templateRows.map(([slug, title, summary, category, instructions, markup, ajax]) =>
     item(slug, title, summary, category, [
-      code("Try the example", instructions, snippet),
+      code("Try the example", instructions, templateCode(markup, ajax)),
       text("Connect your own form", recipientSetup),
     ], { details: { template: `/templates/${slug}` } }),
   ),

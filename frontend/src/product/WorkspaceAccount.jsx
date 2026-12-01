@@ -1,10 +1,10 @@
-import { Camera, ChevronDown, Mail, Shield, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Camera, ChevronDown, Mail, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { productApi, useProductAction } from './api';
-import { ProductButton, ProductNotice, ProductSectionHeader, profileInitials, useProductDate } from './components';
-import ProfileSection from './ProfileSection';
+import { ProductButton, ProductIconButton, ProductNotice, ProductSectionHeader, profileInitials, useProductDate } from './components';
 import ProfileTimeZone, { timeZoneLabel } from './ProfileTimeZone';
-import ProfileSecurity, { ProfileDeleteAccount } from './ProfileSecurity';
+import { ProfileDeleteAccount, ProfilePasswordDialog } from './ProfileSecurity';
 import WorkspaceDialog from './WorkspaceDialog';
 import './workspace-settings.css';
 
@@ -152,6 +152,7 @@ export function ProfilePage({ session, onSession }) {
   const [timezone, setTimezone] = useState(user.timezone ?? '');
   const [choosingTimezone, setChoosingTimezone] = useState(false);
   const [changingEmail, setChangingEmail] = useState(false);
+  const [managingPassword, setManagingPassword] = useState(false);
   const [notice, setNotice] = useState('');
   const action = useProductAction();
   const preferencesAction = useProductAction();
@@ -159,6 +160,7 @@ export function ProfilePage({ session, onSession }) {
   const productDate = useProductDate();
   const timezoneLabel = timeZoneLabel(timezone);
   const changed = name.trim() !== (user.name ?? '') || timezone !== (user.timezone ?? '');
+  const passwordSignIn = session.capabilities.passwordSignIn ?? session.capabilities.changeSignInEmail;
 
   function updatePhoto(file) {
     if (busy) return;
@@ -206,7 +208,8 @@ export function ProfilePage({ session, onSession }) {
             <label>Name<input name="name" maxLength={100} autoComplete="name" value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
             <div className="product-profile-email">
               <label>Sign-in email<input type="email" autoComplete="email" value={user.email} readOnly /></label>
-              {session.capabilities.changeSignInEmail !== false && <ProductButton styleType="secondary" aria-haspopup="dialog" disabled={busy} onClick={() => setChangingEmail(true)}>Change email</ProductButton>}
+              {session.capabilities.changeSignInEmail !== false && <ProductIconButton icon={Pencil} label="Change sign-in email" aria-haspopup="dialog" disabled={busy} onClick={() => setChangingEmail(true)} />}
+              {passwordSignIn && <ProductButton styleType="text" aria-haspopup="dialog" disabled={busy} onClick={() => setManagingPassword(true)}>Manage password</ProductButton>}
             </div>
             <div className="profile-timezone">
               <span>Time zone</span>
@@ -220,24 +223,31 @@ export function ProfilePage({ session, onSession }) {
             <ProfileDeleteAccount user={user} disabled={busy} onSession={onSession} />
           </div>
         </section>
-        <ProfileSection id="preferences" title="Preferences" icon={SlidersHorizontal} initiallyOpen>
-          <ProfilePreferences session={session} onSession={onSession} action={preferencesAction} busy={busy} />
-        </ProfileSection>
-        <ProfileSection id="security" title="Security" icon={Shield} lazy>
-          <ProfileSecurity session={session} />
-        </ProfileSection>
+        <EmailNotifications session={session} onSession={onSession} action={preferencesAction} busy={busy} />
       </div>
       {choosingTimezone && <ProfileTimeZone current={timezone} onChoose={setTimezone} onClose={() => setChoosingTimezone(false)} />}
       {changingEmail && <ChangeEmail currentEmail={user.email} onClose={() => setChangingEmail(false)} onChanged={next => { onSession(next); setNotice('Sign-in email updated.'); }} />}
+      {managingPassword && <ProfilePasswordDialog user={user} onClose={() => setManagingPassword(false)} />}
     </>
   );
 }
 
-function ProfilePreferences({ session, onSession, action, busy }) {
+function EmailNotifications({ session, onSession, action, busy }) {
+  const { hash } = useLocation();
+  const card = useRef(null);
   const [draft, setDraft] = useState(null);
   const [notice, setNotice] = useState('');
   const saved = Boolean(session.user.monthlyEmail);
   const monthlyEmail = draft ?? saved;
+
+  useEffect(() => {
+    if (hash !== '#notifications' && hash !== '#preferences') return;
+    const frame = window.requestAnimationFrame(() => {
+      card.current?.scrollIntoView({ block: 'nearest' });
+      card.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [hash]);
 
   function save(event) {
     event.preventDefault();
@@ -251,9 +261,9 @@ function ProfilePreferences({ session, onSession, action, busy }) {
   }
 
   return (
-    <section className="product-panel">
+    <section className="product-panel" id="notifications" ref={card} tabIndex={-1} aria-labelledby="account-notifications-title">
       <div className="product-panel-heading">
-        <h2>Email notifications</h2><span className="product-icon-tile" data-color="lavender"><Mail size={21} aria-hidden="true" /></span>
+        <h2 id="account-notifications-title">Email notifications</h2><span className="product-icon-tile" data-color="lavender"><Mail size={21} aria-hidden="true" /></span>
       </div>
       <form onSubmit={save}>
         <div className="product-preference-list">

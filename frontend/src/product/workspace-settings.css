@@ -1,71 +1,23 @@
-.product-workspace-dialog {
-  max-height: calc(100dvh - 1.5rem);
-  margin: auto;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 0;
-  border: 1px solid var(--product-border);
-  border-radius: 1.2rem;
-  box-shadow: 0 15px 55px light-dark(#281d3740, #0009);
-}
-.product-dialog.product-workspace-dialog-wide { width: min(calc(100% - 1.5rem), 55rem); }
-.product-workspace-dialog-head {
-  position: sticky;
-  z-index: 2;
-  inset-block-start: 0;
-  display: flex;
-  align-items: start;
-  justify-content: space-between;
-  gap: .75rem;
-  padding: clamp(.85rem, 3vw, 1.25rem);
-  border-bottom: 1px solid var(--product-border);
-  background: var(--product-surface);
-}
-.product-workspace-dialog-head h2 { font-size: clamp(1.35rem, 4vw, 1.85rem); line-height: 1.1; }
-.product-workspace-dialog-head p { margin-block-start: .4rem; font-size: .91rem; }
-.product-workspace-dialog-close { min-height: 2.25rem; padding: .4rem; }
-.product-workspace-dialog-body { padding: clamp(.85rem, 3vw, 1.25rem); }
-.product-workspace-dialog-body > .product-fields { margin-block-start: 0; }
 .product-workspace-resend { margin-inline-end: auto; }
 .linked-emails-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; margin-block-end: .8rem; font-size: .87rem; }
 .linked-emails-table tbody th { min-inline-size: 8rem; }
-.linked-emails-table :is(th, td):nth-child(3) { width: 30%; text-align: end; }
-.linked-emails-table .product-actions { justify-content: end; }
+.linked-emails-table :is(th, td):nth-child(3) { width: 1%; text-align: end; }
 .product-pill.linked-email-pending { background: var(--product-gold); color: var(--product-ink); }
-.linked-emails-dialog-actions { margin-block-start: .8rem; }
+.linked-email-expiration { display: block; margin-block-start: .25rem; color: var(--product-muted); }
 .product-account-layout {
   display: grid;
-  grid-template: "profile preferences" auto "security preferences" 1fr / minmax(0, 1.3fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
   align-items: start;
   gap: 1rem;
   max-inline-size: 68rem;
 }
-.product-account-layout > .product-account-profile { grid-area: profile; margin-block-end: 0; }
-.product-account-layout > #preferences { grid-area: preferences; }
-.product-account-layout > #security { grid-area: security; }
+.product-account-layout > .product-panel { margin-block-end: 0; }
 .product-profile-actions { justify-content: space-between; margin-block-start: .9rem; }
-.product-profile-actions .product-button-danger { margin-inline-start: auto; }
+.product-profile-actions .product-profile-delete { margin-inline-start: auto; color: var(--product-muted); font-size: .82rem; font-weight: 650; }
+.product-profile-actions .product-profile-delete:hover { color: var(--product-danger-ink); }
 @media (max-width: 1080px) {
-  .product-account-layout { grid-template: "profile" "preferences" "security" / minmax(0, 1fr); max-inline-size: 40rem; }
+  .product-account-layout { grid-template-columns: minmax(0, 1fr); max-inline-size: 40rem; }
 }
-.profile-disclosure > summary {
-  display: flex;
-  min-height: 3.25rem;
-  align-items: center;
-  gap: .65rem;
-  padding: .65rem clamp(1.05rem, 2.6vw, 1.5rem);
-  border: 1px solid var(--product-border);
-  border-radius: .85rem;
-  background: var(--product-surface);
-  font-weight: 750;
-  list-style: none;
-}
-.profile-disclosure > summary::-webkit-details-marker { display: none; }
-.profile-disclosure > summary:hover { background: var(--product-hover); }
-.profile-disclosure > summary > svg { flex: none; color: var(--product-accent); }
-.profile-disclosure > summary > svg:last-child { margin-inline-start: auto; }
-.profile-disclosure[open] > summary { margin-block-end: .75rem; }
-.profile-disclosure[open] > summary > svg:last-child { rotate: 180deg; }
 .product-account-profile input[readonly] { background: var(--product-canvas); color: var(--product-muted); }
 .product-profile-heading { display: flex; align-items: center; gap: .9rem; }
 .product-profile-heading p { margin-block-start: .25rem; font-size: .82rem; }
@@ -156,6 +108,28 @@
 }
 .product-feature-benefits { padding: .85rem; border-radius: .82rem; background: color-mix(in srgb, var(--product-lavender) 54%, var(--product-surface)); }
 .product-feature-benefits h3 { display: flex; align-items: center; gap: .4rem; font-size: 1.07rem; }
+.product-upgrade-anchor { position: relative; }
+.product-upgrade-trigger { display: inline-flex; max-inline-size: 100%; margin-block-start: .45rem; }
+.product-upgrade-trigger > .product-button { max-inline-size: 100%; }
+.product-upgrade-badge {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0;
+  inset-inline-end: .4rem;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: .2rem;
+  padding: .14rem .38rem;
+  border: 1px solid color-mix(in srgb, var(--product-gold) 65%, var(--product-ink));
+  border-radius: 999px;
+  background: var(--product-gold);
+  color: var(--product-ink);
+  font: 800 .66rem/1.1 var(--body, Arial, sans-serif);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.product-upgrade-badge svg { flex: none; }
 .product-upgrade-benefits { display: grid; gap: .5rem; margin-block: .75rem 0 !important; }
 .product-upgrade-benefits li { display: flex; align-items: start; gap: .45rem; color: var(--product-muted); font-size: .88rem; line-height: 1.4; }
 .product-upgrade-benefits svg { flex: none; color: var(--product-good-ink); }

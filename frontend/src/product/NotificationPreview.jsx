@@ -103,8 +103,9 @@ export default function NotificationPreview({ type = 'notification', form, draft
     ['Subject', message?.subject],
   ];
   return <WorkspaceDialog title={template ? `Preview ${template.title} template` : title}
-    description={template ? 'Sample notification' : 'See how your current settings look with sample form data.'} onClose={onClose}>
-    {close => <>
+    description={template ? 'Sample notification' : 'See how your current settings look with sample form data.'} size="medium" onClose={onClose}
+    footer={close => <ProductButton styleType="secondary" onClick={close}>Done</ProductButton>}>
+    {() => <>
       {!template && initialFields && <SampleFieldsEditor initialFields={initialFields} loading={loading} onApply={fields => {
         setPreview({});
         setSampleFields(fields);
@@ -117,7 +118,6 @@ export default function NotificationPreview({ type = 'notification', form, draft
         ))}</dl>
         {message.html ? <iframe title="Rendered email preview" sandbox="" referrerPolicy="no-referrer" srcDoc={message.html} /> : <pre>{message.text}</pre>}
       </div>}
-      <div className="product-actions"><ProductButton styleType="secondary" onClick={close}>Done</ProductButton></div>
     </>}
   </WorkspaceDialog>;
 }

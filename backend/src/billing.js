@@ -24,7 +24,13 @@ const checkoutSchema = z.object({
 const pendingCheckoutSchema = z.strictObject({
   reference: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   action: z.enum(["resume", "discard"]),
+  workspace: z.uuid().optional(),
 });
+const checkoutReturnSchema = z.strictObject({
+  workspace: z.uuid(),
+  sessionId: z.string().regex(/^cs_[A-Za-z0-9_]{1,200}$/),
+});
+const optionalWorkspace = z.object({ workspace: z.uuid().optional() });
 const addonPricesSchema = z.object({ interval: z.enum(["month", "year"]) });
 const invoiceIdPattern = /^in_[A-Za-z0-9_]{1,128}$/;
 const invoiceCursorSchema = z.object({ cursor: z.string().regex(/^in_[A-Za-z0-9_]{1,128}\.[A-Za-z0-9_-]{43}$/).optional() });
@@ -95,6 +101,16 @@ export function createBilling(config, store, auth, providerClient, findAgreement
   function configured(_req, _res, next) {
     if (!stripe) throw new HttpError(503, "Billing is not configured for this deployment.");
     next();
+  }
+
+  function requireWorkspace(actor, expected) {
+    if (expected !== undefined && expected !== actor.workspace) {
+      throw new HttpError(409, "The active workspace changed. Reload the page to continue.");
+    }
+  }
+
+  function billingReturn(workspace, result) {
+    return config.origin + "/app/billing?" + new URLSearchParams({ ...result, workspace });
   }
 
   async function provider(operation) {
@@ -210,8 +226,8 @@ export function createBilling(config, store, auth, providerClient, findAgreement
       line_items: items,
       metadata: { workspaceId, checkoutKey: workspace.checkout_key },
       subscription_data: { metadata: { workspaceId } },
-      success_url: config.origin + "/app/billing?checkout=success",
-      cancel_url: config.origin + "/app/billing?checkout=cancelled",
+      success_url: billingReturn(workspaceId, { checkout: "success" }) + "&session_id={CHECKOUT_SESSION_ID}",
+      cancel_url: billingReturn(workspaceId, { checkout: "cancelled" }),
     }, { idempotencyKey: "forms4web-checkout:" + workspace.checkout_key }));
     await db.prepare("UPDATE workspaces SET checkout_session = ? WHERE id = ? AND checkout_key = ?")
       .run(checkout.id, workspaceId, workspace.checkout_key);
@@ -220,23 +236,19 @@ export function createBilling(config, store, auth, providerClient, findAgreement
   }
 
   router.get("/billing/checkout/prices", requireSession, requireOwner, configured, async (req, res) => {
-    if (req.query.workspace !== undefined && req.query.workspace !== req.actor.workspace) {
-      throw new HttpError(409, "The active workspace changed. Reload the page to continue.");
-    }
+    requireWorkspace(req.actor, req.query.workspace);
     await consume(db, "checkout-prices:" + req.actor.workspace, 20, 60_000);
     res.json({ prices: await readPriceCatalog() });
   });
 
   router.post("/billing/checkout", protectMutation, requireSession, requireOwner, configured, async (req, res) => {
     const selection = parse(checkoutSchema, req.body);
-    if (selection.workspace !== undefined && selection.workspace !== req.actor.workspace) {
-      throw new HttpError(409, "The active workspace changed. Reload the page to continue.");
-    }
+    requireWorkspace(req.actor, selection.workspace);
     res.json({ url: await startCheckout(req.actor, selection) });
   });
 
   const readCheckoutReservation = db.prepare(`
-    SELECT id, stripe_customer, stripe_subscription, checkout_key, checkout_until, checkout_session, checkout_price
+    SELECT id, plan, stripe_customer, stripe_subscription, checkout_key, checkout_until, checkout_session, checkout_price
     FROM workspaces WHERE id = ?
   `);
 
@@ -295,7 +307,29 @@ export function createBilling(config, store, auth, providerClient, findAgreement
     return new HttpError(409, "The pending checkout changed. Refresh billing and review it again.");
   }
 
+  router.post("/billing/checkout/return", protectMutation, requireSession, requireOwner, configured, async (req, res) => {
+    const { workspace: workspaceId, sessionId } = parse(checkoutReturnSchema, req.body);
+    requireWorkspace(req.actor, workspaceId);
+    const workspace = await readCheckoutReservation.get(workspaceId);
+    if (workspace?.stripe_subscription && workspace.plan !== "free") return res.json({ status: "current" });
+    if (!workspace?.stripe_customer || !workspace.checkout_key || workspace.checkout_session !== sessionId) {
+      return res.json({ status: "unavailable" });
+    }
+    await consume(db, "checkout-return:" + workspaceId, 12, 60_000);
+    const session = verifiedCheckout(workspace, await provider(() => stripe.checkout.sessions.retrieve(sessionId)));
+    if (session.status === "expired") return res.json({ status: "expired" });
+    const subscriptionId = stripeId(session.subscription);
+    if (session.status !== "complete" || !["paid", "no_payment_required"].includes(session.payment_status) || !subscriptionId) {
+      return res.json({ status: "pending" });
+    }
+    const recovery = { type: "checkout.return", data: { object: session } };
+    await provider(() => applyEvent(recovery, subscriptionId, workspace));
+    const confirmed = await readCheckoutReservation.get(workspaceId);
+    return res.json({ status: confirmed?.stripe_subscription === subscriptionId && confirmed.plan !== "free" ? "current" : "pending" });
+  });
+
   router.get("/billing/checkout/pending", requireSession, requireOwner, configured, async (req, res) => {
+    requireWorkspace(req.actor, req.query.workspace);
     const workspace = await readCheckoutReservation.get(req.actor.workspace);
     const reference = pendingCheckoutReference(workspace);
     const selection = reference && pendingSelection(workspace.checkout_price);
@@ -303,7 +337,8 @@ export function createBilling(config, store, auth, providerClient, findAgreement
   });
 
   router.post("/billing/checkout/pending", protectMutation, requireSession, requireOwner, configured, async (req, res) => {
-    const { action, reference } = parse(pendingCheckoutSchema, req.body);
+    const { action, reference, workspace: expectedWorkspace } = parse(pendingCheckoutSchema, req.body);
+    requireWorkspace(req.actor, expectedWorkspace);
     await consume(db, "checkout-recovery:" + req.actor.workspace, 10, 60_000);
     const workspace = await readCheckoutReservation.get(req.actor.workspace);
     if (workspace?.stripe_subscription) throw checkoutAlreadyCompleted();
@@ -354,13 +389,11 @@ export function createBilling(config, store, auth, providerClient, findAgreement
   });
 
   registerAddonChanges({ router, auth, store, config, stripe, configured, provider, pricePlans, signSecret: cursorSecret, safeInvoiceUrl });
-  registerBillingDetails({ router, auth, store, stripe, configured, provider, safeInvoiceUrl });
+  registerBillingDetails({ router, auth, store, stripe, configured, provider, safeInvoiceUrl, requireWorkspace });
 
   router.get("/billing/subscription", requireSession, requireOwner, configured, async (req, res) => {
     const { workspace } = req.actor;
-    if (req.query.workspace !== undefined && req.query.workspace !== workspace) {
-      throw new HttpError(409, "The active workspace changed. Reload the page to continue.");
-    }
+    requireWorkspace(req.actor, req.query.workspace);
     const account = await db.prepare("SELECT stripe_customer, stripe_subscription FROM workspaces WHERE id = ?").get(workspace);
     if (!account?.stripe_customer || !account.stripe_subscription) return res.json({ subscription: null });
     await consume(db, "billing-subscription:" + workspace, 40, 60_000);
@@ -394,17 +427,20 @@ export function createBilling(config, store, auth, providerClient, findAgreement
   });
 
   router.post("/billing/portal", protectMutation, requireSession, requireOwner, configured, async (req, res) => {
+    const { workspace } = parse(optionalWorkspace, req.body ?? {});
+    requireWorkspace(req.actor, workspace);
     const row = await db.prepare("SELECT stripe_customer FROM workspaces WHERE id = ?").get(req.actor.workspace);
     const customer = row?.stripe_customer;
     if (!customer) throw new HttpError(404, "This workspace does not have a billing account yet.");
     const portal = await provider(() => stripe.billingPortal.sessions.create({
-      customer, return_url: config.origin + "/app/billing?portal=return",
+      customer, return_url: billingReturn(req.actor.workspace, { portal: "return" }),
       ...(config.STRIPE_PORTAL_CONFIGURATION_ID ? { configuration: config.STRIPE_PORTAL_CONFIGURATION_ID } : {}),
     }));
     res.json({ url: portal.url });
   });
 
   router.get("/billing/invoices", requireSession, requireOwner, configured, async (req, res) => {
+    requireWorkspace(req.actor, req.query.workspace);
     const { cursor } = parse(invoiceCursorSchema, req.query);
     const { workspace } = req.actor;
     const row = await db.prepare("SELECT stripe_customer FROM workspaces WHERE id = ?").get(workspace);
@@ -463,8 +499,8 @@ export function createBilling(config, store, auth, providerClient, findAgreement
     return error;
   }
 
-  async function applyEvent(event, subscriptionId) {
-    if (await eventAlreadyApplied.get(event.id)) return;
+  async function applyEvent(event, subscriptionId, recoveredCheckout) {
+    if (!recoveredCheckout && await eventAlreadyApplied.get(event.id)) return;
     if (!subscriptionId) {
       // A terminal deletion can commit immediately. Its tombstone blocks stale active snapshots.
       return applySnapshot(event, event.type === "customer.subscription.deleted" ? event.data.object : undefined);
@@ -477,21 +513,21 @@ export function createBilling(config, store, auth, providerClient, findAgreement
       WHERE billing_reconciliation_leases.held_until <= ?
     `).run(subscriptionId, token, now + reconciliationWindow, now);
     if (!lease.changes) {
-      if (await eventAlreadyApplied.get(event.id)) return;
+      if (!recoveredCheckout && await eventAlreadyApplied.get(event.id)) return;
       throw reconciliationBusy();
     }
     try {
-      if (await eventAlreadyApplied.get(event.id)) return;
+      if (!recoveredCheckout && await eventAlreadyApplied.get(event.id)) return;
       const subscription = await stripe.subscriptions.retrieve(subscriptionId, { expand: ["latest_invoice"] });
       if (subscription?.id !== subscriptionId) throw new HttpError(502, "The billing provider returned an unexpected subscription.");
-      await applySnapshot(event, subscription, token);
+      await applySnapshot(event, subscription, token, recoveredCheckout);
     } finally {
       await db.prepare("DELETE FROM billing_reconciliation_leases WHERE subscription_id = ? AND token = ?")
         .run(subscriptionId, token).catch(() => {});
     }
   }
 
-  async function applySnapshot(event, subscription, token) {
+  async function applySnapshot(event, subscription, token, recoveredCheckout) {
     const item = event.data.object;
 
     await transaction(async () => {
@@ -502,9 +538,18 @@ export function createBilling(config, store, auth, providerClient, findAgreement
         `).run(subscription.id, token, Date.now());
         if (!fenced.changes) throw reconciliationBusy();
       }
-      const accepted = await db.prepare("INSERT INTO billing_events (id, received_at) VALUES (?, ?) ON CONFLICT DO NOTHING")
-        .run(event.id, Date.now());
-      if (!accepted.changes) return;
+      if (recoveredCheckout) {
+        // Another replica can clear or replace the reservation during the Stripe lookup.
+        const current = await readCheckoutReservation.get(recoveredCheckout.id);
+        if (!current || current.checkout_key !== recoveredCheckout.checkout_key ||
+            current.checkout_session !== recoveredCheckout.checkout_session ||
+            stripeId(subscription.customer) !== current.stripe_customer || subscription.metadata?.workspaceId !== current.id ||
+            !eligible.has(subscription.status)) return;
+      } else {
+        const accepted = await db.prepare("INSERT INTO billing_events (id, received_at) VALUES (?, ?) ON CONFLICT DO NOTHING")
+          .run(event.id, Date.now());
+        if (!accepted.changes) return;
+      }
       if (event.type === "checkout.session.expired" && item.metadata?.workspaceId && item.metadata?.checkoutKey) {
         await db.prepare("UPDATE workspaces SET " + clearCheckout + " WHERE id = ? AND checkout_key = ?")
           .run(item.metadata.workspaceId, item.metadata.checkoutKey);

@@ -8,7 +8,8 @@ import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-ro
 import { templates } from '../content/catalog.js';
 import { apiOrigin } from '../public-origin.js';
 import { productApi, useProductAction, useProductResource } from './api';
-import { captchaWidgets, formSubmissionUrl, installationExamples } from './form-installation';
+import { captchaWidgets, formSubmissionUrl, installationExamples, savedTemplateExample } from './form-installation';
+import { submissionInboxPath } from './form-submission-link';
 import { ProductButton, ProductCopy, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader } from './components';
 import { UpgradeFeatureButton } from './WorkspaceUpgrade';
 import { UserJotButton } from './WorkspaceUserJot';
@@ -32,7 +33,7 @@ function formUrl(form, tab = 'setup') {
   return tab === 'setup' ? route : `${route}/${tab}`;
 }
 
-function TestSubmission({ form, canManage, onChanged }) {
+function TestSubmission({ form, workspaceId, canManage, onChanged }) {
   const { busy, error, run } = useProductAction();
   const navigate = useNavigate();
   const [message, setMessage] = useState('Testing my form connection.');
@@ -45,8 +46,7 @@ function TestSubmission({ form, canManage, onChanged }) {
         body: { message },
       });
       onChanged();
-      const params = submissionId ? new URLSearchParams({ submission: submissionId }) : new URLSearchParams({ folder: 'spam' });
-      navigate(`${formUrl(form, 'submissions')}?${params}`);
+      navigate(submissionInboxPath(form.id, workspaceId, { submissionId, folder: submissionId ? 'inbox' : 'spam' }));
     });
   }
 
@@ -70,19 +70,20 @@ function TestSubmission({ form, canManage, onChanged }) {
 }
 
 function FormSetup({ form, session, onChanged, template }) {
-  const templateSource = template?.sections.find(section => section.code)?.code;
+  const hasTemplate = Boolean(template?.installation);
   const uploadTemplate = template?.slug === 'javascript-file-upload-form';
-  const [examplesOpen, setExamplesOpen] = useState(Boolean(templateSource));
-  const [language, setLanguage] = useState(templateSource ? 'template' : 'html');
+  const [examplesOpen, setExamplesOpen] = useState(hasTemplate);
+  const [language, setLanguage] = useState(hasTemplate ? 'template' : 'html');
   const [includeFiles, setIncludeFiles] = useState(false);
   const [keyInAction, setKeyInAction] = useState(false);
   const origin = apiOrigin();
   const actionUrl = formSubmissionUrl(origin, form.accessKey);
   const captcha = captchaWidgets[form.captchaProvider];
   const attachments = session.capabilities?.attachments;
-  const examples = installationExamples(form, includeFiles && attachments, origin, attachments && session.capabilities.attachmentLimits, { keyInAction });
+  const attachmentLimits = attachments ? session.capabilities.attachmentLimits : null;
+  const examples = installationExamples(form, includeFiles && attachments, origin, attachmentLimits, { keyInAction });
   const allowedExamples = [
-    ...(templateSource && !captcha && !keyInAction ? [{ id: 'template', label: 'Template' }] : []),
+    ...(hasTemplate ? [{ id: 'template', label: 'Template' }] : []),
     ...installationTypes,
     ...(examples.upload ? [{ id: 'upload', label: 'Drag & drop' }] : []),
   ];
@@ -95,9 +96,7 @@ function FormSetup({ form, session, onChanged, template }) {
     ...(canManage ? [{ tab: 'integrations', icon: Plug, title: 'Connect an integration', description: 'Send submissions to a spreadsheet, channel, or webhook.' }] : []),
   ];
   if (selected === 'template') {
-    examples.template = uploadTemplate && examples.upload ? examples.upload : templateSource
-      .replaceAll('https://forms.yourdomain.com/api/submit', formSubmissionUrl(origin))
-      .replaceAll('YOUR_FORM_ACCESS_KEY', form.accessKey);
+    examples.template = uploadTemplate && examples.upload ? examples.upload : savedTemplateExample(template, form, origin, attachmentLimits, { keyInAction });
   }
   return (
     <>
@@ -129,13 +128,13 @@ function FormSetup({ form, session, onChanged, template }) {
             </div>
             {captcha && !form.captchaSiteKey && <p className="product-inline-note">Replace <code>YOUR_SITE_KEY</code> with the public site key for {captcha.title}.</p>}
             {captcha && form.captchaSiteKey && <p className="product-inline-note">This example includes your public {captcha.title} site key.</p>}
-            {selected === 'template' && templateSource.includes('type="file"') && !attachments && <p className="product-inline-note">This template requires a plan that accepts file attachments.</p>}
+            {selected === 'template' && template.installation.attachments && !attachments && <p className="product-inline-note">This template requires a plan that accepts file attachments.</p>}
             {selected !== 'template' && selected !== 'upload' && attachments && <label className="product-checkbox product-attachment-option"><input type="checkbox" checked={includeFiles} onChange={(event) => setIncludeFiles(event.target.checked)} /> Include a file field</label>}
             {owner && !attachments && <UpgradeFeatureButton feature="attachments" styleType="text">Add file uploads</UpgradeFeatureButton>}
             <InstallationCode options={allowedExamples} selected={selected} onSelect={setLanguage} code={examples[selected]} />
           </>}
         </details>
-        <TestSubmission form={form} canManage={canManage} onChanged={onChanged} />
+        <TestSubmission form={form} workspaceId={session.workspace.id} canManage={canManage} onChanged={onChanged} />
       </div>
       <div className="product-compose-grid">
         <section className="product-panel">
@@ -175,7 +174,7 @@ export default function FormWorkspace({ session, onChanged, onSession }) {
   if (workspace) {
     return <section className="product-panel">
       <h2>Open {workspace.name}</h2>
-      <p>This submission is in a different workspace.</p>
+      <p>{params.has('submission') ? 'This submission is in a different workspace.' : 'This form is in a different workspace.'}</p>
       <ProductNotice error={switchAction.error} />
       <div className="product-actions"><ProductButton disabled={switchAction.busy} onClick={() => {
         void switchAction.run(async () => {

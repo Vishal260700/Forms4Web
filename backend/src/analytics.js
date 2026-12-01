@@ -82,8 +82,8 @@ export function createAnalytics(config, store, reportProgress) {
     `).all(...transfers.flat(), workspace, ...values, start, end);
   }
 
-  async function readWorkspace(workspace, days, timeZone) {
-    const calendar = activityCalendar(Date.now(), timeZone, days);
+  async function readWorkspace(workspace, days, timeZone, asOf = Date.now()) {
+    const calendar = activityCalendar(asOf, timeZone, days);
     const { start, end } = calendar;
     const bounds = [workspace, start, end];
     const rows = await readBuckets(workspace, calendar, `

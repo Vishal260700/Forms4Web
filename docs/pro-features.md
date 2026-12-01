@@ -89,4 +89,4 @@ Eligible Pro workspaces with add-ons can select Review Agency upgrade to keep th
 Pro and Agency workspace owners can invite teammates. Open the invitation link with the email address that received it, then select Open workspace. On Starter, Pro, and Agency, connect a webhook to deliver submissions to an endpoint you manage.
 
 * [Webhook setup](integrations.md)
-* [Open workspace settings](<https://app.bitebrake.com/app/team>)
+* [Open team settings](<https://app.bitebrake.com/app/account/team>)

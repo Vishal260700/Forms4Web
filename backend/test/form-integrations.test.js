@@ -14,13 +14,13 @@ const telegramConfig = {
   TELEGRAM_WEBHOOK_SECRET: "f4w_fake_webhook_secret_for_tests_only",
 };
 
-async function start(t, { webhookSend, notionFetch, googleSheets = false, telegram = false, encryptedStorage = true }) {
+async function start(t, { webhookSend, notionFetch, airtableFetch, googleSheets = false, telegram = false, encryptedStorage = true }) {
   const application = createApp(loadConfig({
     NODE_ENV: "test", DATA_PATH: ":memory:", APP_ORIGIN: origin,
     ...(encryptedStorage && { DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") }),
     ...(googleSheets && { GOOGLE_SHEETS_CLIENT_ID: "test-client-id", GOOGLE_SHEETS_CLIENT_SECRET: "test-client-secret" }),
     ...(telegram && telegramConfig),
-  }), { webhookSend, notionFetch, googleSheetsFetch: () => assert.fail("This test does not contact Google") });
+  }), { webhookSend, notionFetch, airtableFetch, googleSheetsFetch: () => assert.fail("This test does not contact Google") });
   const { db } = application.store;
   const server = application.app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -172,14 +172,134 @@ test("Notion stores its connection securely and creates pages for tests and new 
   assert.equal((await call(path, { cookie })).data.used, 0);
 });
 
-test("Notion requires encryption before requesting or storing credentials", async t => {
-  const { auth, call, form, plan } = await start(t, { encryptedStorage: false, notionFetch: () => assert.fail("Notion should not be contacted") });
+test("token-based integrations require encryption before requesting or storing credentials", async t => {
+  const noProvider = () => assert.fail("The provider should not be contacted");
+  const { auth, call, form, plan } = await start(t, { encryptedStorage: false, notionFetch: noProvider, airtableFetch: noProvider });
   const { cookie, workspace } = await auth("notion-encryption@example.test");
   plan(workspace, "starter");
   const record = await form(cookie);
   const response = await call(`/forms/${record.id}/integrations`, { cookie,
     json: { format: "notion", notionToken: "ntn_fixture_storage", notionDataSourceId: randomUUID() } });
   assert.equal(response.status, 503);
+  assert.equal((await call(`/forms/${record.id}/integrations`, { cookie,
+    json: { format: "airtable", airtable: { token: "pat_fixture_storage", baseId: "app12345678901234", tableId: "tbl12345678901234" } },
+  })).status, 503);
+});
+
+test("Airtable validates mapped columns, writes synthetic tests, and retries the same submission record", async t => {
+  const token = "pat_fixture.airtable";
+  const rotatedToken = "pat_fixture.rotated";
+  const baseId = "app12345678901234";
+  const tableId = "tbl12345678901234";
+  const keyColumnId = "fld12345678901234";
+  const payloadColumnId = "fld12345678901235";
+  const emailColumnId = "fld12345678901236";
+  const requests = [];
+  const providerRecords = new Map();
+  let nextWriteStatus = 200;
+  const { call, auth, form, db, plan } = await start(t, {
+    airtableFetch: async (url, { method, headers, redirect, body }) => {
+      const document = body && JSON.parse(body);
+      requests.push({ url, method, headers, redirect, document });
+      if (method === "GET") return Response.json({ tables: [{ id: tableId, fields: [
+        { id: keyColumnId, name: "Submission ID", type: "singleLineText" },
+        { id: payloadColumnId, name: "Response JSON", type: "multilineText" },
+        { id: emailColumnId, name: "Email", type: "singleLineText" },
+      ] }] });
+      const status = nextWriteStatus;
+      nextWriteStatus = 200;
+      const [record] = document.records;
+      providerRecords.set(record.fields[keyColumnId], record.fields);
+      return Response.json({ privateDetails: token }, { status });
+    },
+  });
+  const owner = await auth("airtable-owner@example.test");
+  const outsider = await auth("airtable-outsider@example.test");
+  const record = await form(owner.cookie);
+  const path = `/forms/${record.id}/integrations`;
+  const selection = {
+    baseId, tableId, submissionColumn: "Submission ID", responseColumn: "Response JSON",
+    mappings: [{ source: "email", column: "Email" }],
+  };
+  const connect = (airtable, options = {}) => call(path, {
+    cookie: options.cookie ?? owner.cookie,
+    json: { format: "airtable", airtable: { token, ...airtable }, ...options.extra },
+  });
+  assert.equal((await connect(selection)).status, 403);
+  assert.equal((await connect(selection, { cookie: outsider.cookie })).status, 404);
+  await plan(owner.workspace, "starter");
+  assert.equal((await connect(selection, { extra: { url: "https://elsewhere.example.test" } })).status, 400);
+  assert.equal(requests.length, 0);
+  assert.equal((await connect({ ...selection, mappings: [{ source: "message", column: keyColumnId }] })).status, 400);
+
+  const connected = await connect(selection);
+  assert.equal(connected.status, 201);
+  assert.deepEqual(requests[1], {
+    method: "GET", url: `https://api.airtable.com/v0/meta/bases/${baseId}/tables`,
+    redirect: "error", headers: { Authorization: `Bearer ${token}` }, document: undefined,
+  });
+  const [destination] = connected.data.destinations;
+  assert.deepEqual(destination.airtable, selection);
+  assert.equal(destination.active, true);
+  assert.equal(connected.data.used, 1);
+  assert.ok(!JSON.stringify(connected.data).includes(token));
+  const saved = db.prepare("SELECT destination FROM form_webhook_destinations WHERE id = ?").get(destination.id);
+  assert.match(saved.destination, /^v1:/);
+  assert.ok(!saved.destination.includes(token));
+  const destinationPath = `${path}/${destination.id}`;
+  const update = json => call(destinationPath, { method: "PATCH", cookie: owner.cookie, json });
+  assert.equal((await update({ airtable: { token: rotatedToken } })).status, 200);
+  assert.equal((await update({ name: "Intake records", airtable: selection })).status, 200);
+  assert.equal(requests.length, 3);
+  assert.equal((await update({ format: "json", url: "https://example.test" })).status, 400);
+  const tests = destinationPath + "/tests";
+  const job = id => db.prepare("SELECT status, attempts, available_at, lease_token FROM dispatch_jobs WHERE id = ?").get(id);
+  const submit = fields => call("/submit", { json: { access_key: record.accessKey, ...fields } });
+  const delivery = id => db.prepare("SELECT id FROM dispatch_jobs WHERE submission_id = ? AND kind = 'webhook'").get(id);
+  const sample = await call(tests, { method: "POST", cookie: owner.cookie });
+  assert.equal(sample.status, 202);
+  await waitFor(() => job(sample.data.id)?.status === "delivered");
+  assert.equal((await call(tests + "/" + sample.data.id, { cookie: owner.cookie })).data.httpStatus, 200);
+  assert.equal(requests[3].headers.Authorization, `Bearer ${rotatedToken}`);
+  assert.equal(requests[3].url, `https://api.airtable.com/v0/${baseId}/${tableId}`);
+  assert.equal(requests[3].method, "PATCH");
+  const testFields = providerRecords.get(sample.data.id);
+  assert.equal(testFields[emailColumnId], "forms4web-test@example.test");
+  assert.equal(JSON.parse(testFields[payloadColumnId]).test, true);
+  assert.equal(db.prepare("SELECT count(*) AS count FROM submissions").get().count, 0);
+
+  const fields = { email: "visitor@example.test", message: "New inquiry", topics: ["support", "events"] };
+  nextWriteStatus = 503;
+  const response = await submit(fields);
+  assert.equal(response.status, 200);
+  const submissionId = response.data.submissionId;
+  const jobId = delivery(submissionId).id;
+  await waitFor(() => {
+    const row = job(jobId);
+    return row.status === "queued" && row.attempts === 1 && row.lease_token === null;
+  });
+  const firstAttempt = requests[4].document;
+  db.prepare("UPDATE dispatch_jobs SET available_at = ? WHERE id = ?").run(Date.now() - 1, jobId);
+  const secondTest = await call(tests, { method: "POST", cookie: owner.cookie });
+  assert.equal(secondTest.status, 202);
+  await waitFor(() => job(secondTest.data.id)?.status === "delivered" && job(jobId)?.status === "delivered");
+  assert.equal(job(jobId).attempts, 2);
+  assert.deepEqual(requests[5].document, firstAttempt);
+  assert.deepEqual(firstAttempt.performUpsert, { fieldsToMergeOn: [keyColumnId] });
+  assert.deepEqual(JSON.parse(providerRecords.get(submissionId)[payloadColumnId]).fields, fields);
+  assert.equal(providerRecords.get(submissionId)[emailColumnId], fields.email);
+  assert.equal(providerRecords.size, 3);
+
+  const oversized = await submit(Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`field${index}`, "a".repeat(17_000)])));
+  assert.equal(oversized.status, 200);
+  await waitFor(() => job(delivery(oversized.data.submissionId)?.id)?.status === "failed");
+  assert.equal(requests.length, 7);
+  assert.equal((await call(`/forms/${record.id}/submissions/${oversized.data.submissionId}`, { cookie: owner.cookie })).status, 200);
+  assert.equal((await update({ enabled: false })).status, 200);
+  assert.equal((await call(tests, { method: "POST", cookie: owner.cookie })).status, 409);
+  const paused = await submit({ message: "Keep this in the inbox" });
+  assert.equal(delivery(paused.data.submissionId), undefined);
+  assert.equal((await call(destinationPath, { method: "DELETE", cookie: owner.cookie })).status, 200);
 });
 
 test("legacy and named webhook destinations share plan capacity and deliver separately", async t => {

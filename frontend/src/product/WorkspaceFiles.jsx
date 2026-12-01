@@ -1,17 +1,18 @@
-import { ChevronLeft, ChevronRight, Download, Eye, File, FileText, HardDrive, Image, Search, Trash2 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ChevronLeft, ChevronRight, Download, Eye, File, HardDrive, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { lazy, Suspense, useEffect, useEffectEvent, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
 import { ProductButton, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { submissionInboxPath } from './form-submission-link';
 import WorkspaceDialog from './WorkspaceDialog';
-import { UpgradeFeatureButton } from './WorkspaceUpgrade';
+import { UpgradeBadge, UpgradeFeatureButton } from './WorkspaceUpgrade';
 import './workspace-files.css';
 
 const FilePdfPreview = lazy(() => import('./FilePdfPreview'));
-const fileIcons = { image: Image, document: FileText, other: File };
 const fileLabels = { image: 'Image', document: 'Document', other: 'Other' };
 const initialFilters = { q: '', form: '', kind: '', sort: 'newest', offset: 0 };
+const pageSize = 5;
 const sizeFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
 function formatBytes(bytes) {
@@ -23,12 +24,6 @@ function formatBytes(bytes) {
 
 function filePath(file) {
   return `/workspace/files/${encodeURIComponent(file.id)}`;
-}
-
-function submissionLink(file) {
-  const query = new URLSearchParams({ submission: file.submissionId });
-  if (file.spam) query.set('folder', 'spam');
-  return `/app/forms/${encodeURIComponent(file.formId)}/submissions?${query}`;
 }
 
 function DownloadFile({ file, compact = false, initialFocus = false }) {
@@ -45,8 +40,10 @@ function StorageSummary({ storage, session }) {
   const { used, limit } = storage;
   const canManage = session.workspace.role === 'owner';
   const available = Math.max(0, limit - used);
+  const storageLocked = !canManage && limit === 0;
   return (
-    <section className="product-panel workspace-file-storage" aria-labelledby="workspace-file-storage-heading">
+    <section className={`product-panel workspace-file-storage${storageLocked ? ' product-upgrade-anchor' : ''}`} aria-labelledby="workspace-file-storage-heading">
+      {storageLocked && <UpgradeBadge />}
       <span className="product-icon-tile" data-color="mint"><HardDrive size={20} aria-hidden="true" /></span>
       <div className="workspace-file-storage-details">
         <h2 id="workspace-file-storage-heading">Attachment storage</h2>
@@ -62,7 +59,7 @@ function StorageSummary({ storage, session }) {
       </div>
       {canManage && (limit > 0 ? (
         <ProductLink styleType="secondary" to="/app/billing?addons=storage">Add storage</ProductLink>
-      ) : <UpgradeFeatureButton feature="attachments">Explore upload plans</UpgradeFeatureButton>)}
+      ) : <UpgradeFeatureButton feature="attachments" />)}
     </section>
   );
 }
@@ -93,14 +90,18 @@ export function FilePreview({ file: attachment, files, onSelect, workspaceId, on
   const [failedImage, setFailedImage] = useState(null);
   const imageError = failedImage === attachment.id;
   return (
-    <WorkspaceDialog title={file?.name || attachment.name || 'Attachment'} description={file && `${formFileLabel(file)} · ${formatBytes(file.size)}`} wide onClose={onClose}>
-      {close => <>
+    <WorkspaceDialog title={file?.name || attachment.name || 'Attachment'} description={file && `${formFileLabel(file)} · ${formatBytes(file.size)}`} size="wide" onClose={onClose}
+      footer={file && (() => <>
+        {!fromSubmission && file.canOpenSubmission !== false && <ProductLink styleType="secondary"
+          to={submissionInboxPath(file.formId, workspaceId, { submissionId: file.submissionId, folder: file.spam ? 'spam' : 'inbox' })}>View submission</ProductLink>}
+        <DownloadFile file={file} initialFocus={focusDownload} />
+      </>)}>
+      {() => <>
         <PreviewNavigation files={files} currentId={attachment.id} onSelect={onSelect} />
         {metadata.loading && <ProductLoading label="Opening attachment…" />}
         <ProductNotice error={metadata.error} />
         {metadata.error && metadata.error.status !== 404 && <ProductButton styleType="secondary" onClick={metadata.reload}>Try again</ProductButton>}
         {file && <>
-          {focusDownload && <div className="product-actions"><DownloadFile file={file} initialFocus /></div>}
           {file.preview === 'image' && !imageError && (
             <div className="workspace-file-preview"><img key={file.id} src={`/api${path}`} alt={`Preview of ${file.name}`} onError={() => setFailedImage(file.id)} /></div>
           )}
@@ -131,10 +132,6 @@ export function FilePreview({ file: attachment, files, onSelect, workspaceId, on
             </div>
           </dl>
           {!fromSubmission && file.canOpenSubmission === false && <p className="product-inline-note">This submission is outside your dashboard history.</p>}
-          <div className="product-actions">
-            {!fromSubmission && file.canOpenSubmission !== false && <ProductLink styleType="secondary" to={submissionLink(file)} onClick={close}>View submission</ProductLink>}
-            {!focusDownload && <DownloadFile file={file} />}
-          </div>
         </>}
       </>}
     </WorkspaceDialog>
@@ -187,7 +184,7 @@ function DeleteFilesDialog({ files, busy, error, onClose, onDelete }) {
   return (
     <WorkspaceDialog title={multiple ? `Delete ${files.length} files?` : 'Delete file?'}
       description={multiple ? 'The selected attachments will be permanently removed from their submissions.' : `${files[0].name} will be permanently removed from its submission.`}
-      onClose={onClose} busy={busy}>
+      size="compact" danger onClose={onClose} busy={busy}>
       {close => (
         <>
           <ProductNotice error={error} />
@@ -203,9 +200,10 @@ function DeleteFilesDialog({ files, busy, error, onClose, onDelete }) {
   );
 }
 
-function FileTable({ files, canDelete, selected, setSelected, onPreview, onDelete }) {
+function FileTable({ files, workspaceId, canDelete, selected, setSelected, onPreview, onDelete }) {
   const date = useProductDate();
   const allSelected = files.every(file => selected.has(file.id));
+  const formQuery = new URLSearchParams({ workspace: workspaceId });
   function toggle(file) {
     setSelected(previous => {
       const next = new Set(previous);
@@ -215,42 +213,39 @@ function FileTable({ files, canDelete, selected, setSelected, onPreview, onDelet
     });
   }
   return (
-    <div className="workspace-file-table-wrap">
-      <table className="workspace-file-table" aria-label="Workspace attachments">
+    <div className="workspace-table-wrap" role="region" aria-label="Attachments table" tabIndex={0}>
+      <table className="workspace-table workspace-file-table" aria-label="Workspace attachments">
         <thead>
           <tr>
             {canDelete && <th scope="col" className="workspace-file-check"><input type="checkbox" aria-label="Select all files on this page"
               checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(files.map(file => file.id)))} /></th>}
-            <th scope="col">Name</th>
-            <th scope="col" className="workspace-file-info">Submitted</th>
-            <th scope="col" className="workspace-file-info">Size</th>
-            <th scope="col"><span className="workspace-file-visually-hidden">Actions</span></th>
+            <th scope="col">File name</th>
+            <th scope="col">Source form</th>
+            <th scope="col">Media type</th>
+            <th scope="col">Received</th>
+            <th scope="col">Actions</th>
           </tr>
         </thead>
         <tbody>
-          {files.map(file => {
-            const Icon = fileIcons[file.kind] ?? File;
-            return (
-              <tr key={file.id}>
-                {canDelete && <td className="workspace-file-check"><input type="checkbox" checked={selected.has(file.id)} aria-label={`Select ${file.name}`} onChange={() => toggle(file)} /></td>}
-                <td>
-                  <div className="workspace-file-name">
-                    <span className="product-icon-tile" data-color={file.kind === 'image' ? 'mint' : 'lavender'}><Icon size={17} aria-hidden="true" /></span>
-                    <div><button type="button" className="workspace-file-title" onClick={() => onPreview(file)}>{file.name}</button>
-                      <small>{file.formName}<span className="workspace-file-mobile"> · {formatBytes(file.size)}</span></small>
-                    </div>
-                  </div>
-                </td>
-                <td className="workspace-file-info"><time dateTime={file.createdAt}>{date(file.createdAt)}</time></td>
-                <td className="workspace-file-info">{formatBytes(file.size)}</td>
-                <td><div className="workspace-file-actions">
-                  <button type="button" className="product-icon-button workspace-file-action workspace-file-preview-button" aria-label={`Preview ${file.name}`} title={`Preview ${file.name}`} onClick={() => onPreview(file)}><Eye size={17} aria-hidden="true" /></button>
-                  <DownloadFile file={file} compact />
-                  {canDelete && <button type="button" className="product-icon-button workspace-file-action" aria-label={`Delete ${file.name}`} title={`Delete ${file.name}`} onClick={() => onDelete([file])}><Trash2 size={17} aria-hidden="true" /></button>}
-                </div></td>
-              </tr>
-            );
-          })}
+          {files.map(file => (
+            <tr key={file.id}>
+              {canDelete && <td className="workspace-file-check"><input type="checkbox" checked={selected.has(file.id)} aria-label={`Select ${file.name}`} onChange={() => toggle(file)} /></td>}
+              <th scope="row" className="workspace-file-name">
+                <button type="button" className="workspace-file-title" onClick={() => onPreview(file)}>{file.name}</button>
+                <small>{formatBytes(file.size)}</small>
+              </th>
+              <td className="workspace-file-source">
+                <Link className="product-record-link" to={`/app/forms/${encodeURIComponent(file.formId)}?${formQuery}`}>{file.formName}</Link>
+              </td>
+              <td className="workspace-file-type">{file.contentType}</td>
+              <td className="workspace-file-received"><time dateTime={file.createdAt}>{date(file.createdAt)}</time></td>
+              <td><div className="workspace-file-actions">
+                <button type="button" className="product-icon-button workspace-file-action" aria-label={`Preview ${file.name}`} title={`Preview ${file.name}`} onClick={() => onPreview(file)}><Eye size={17} aria-hidden="true" /></button>
+                <DownloadFile file={file} compact />
+                {canDelete && <button type="button" className="product-icon-button workspace-file-action" aria-label={`Delete ${file.name}`} title={`Delete ${file.name}`} onClick={() => onDelete([file])}><Trash2 size={17} aria-hidden="true" /></button>}
+              </div></td>
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -265,23 +260,38 @@ export default function WorkspaceFiles({ session, onChanged }) {
   const storedView = location.state?.fileManagerView;
   const filters = storedView?.workspaceId === workspace.id && storedView?.userId === session.user.id ? storedView.filters : initialFilters;
   const [search, setSearch] = useState(filters.q);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [summary, setSummary] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [preview, setPreview] = useState(null);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [notice, setNotice] = useState('');
   const action = useProductAction();
-  const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
+  const query = new URLSearchParams(Object.entries({ ...filters, limit: pageSize }).filter(([, value]) => value));
   const { data, loading, error, reload } = useProductResource(`/workspace/files?${query}`, workspace.id);
   const shownSummary = data ?? (summary?.workspaceId === workspace.id ? summary : null);
   const storage = shownSummary?.storage ?? { used: workspace.attachmentStorageUsed, limit: workspace.attachmentStorageLimit };
   const forms = shownSummary?.forms ?? [];
   const selectedFiles = data?.files.filter(file => selected.has(file.id)) ?? [];
   const filtered = Boolean(filters.q || filters.form || filters.kind);
+  const pageOutOfRange = data?.offset > 0 && data.offset >= data.total;
+  const searchQuery = search.trim();
+  const applySearch = useEffectEvent(q => changeFilters({ q }));
+  const correctPage = useEffectEvent(({ total, limit }) => {
+    const offset = Math.floor(Math.max(0, total - 1) / limit) * limit;
+    rememberFilters({ ...filters, offset });
+  });
 
   useEffect(() => {
     if (data) setSummary({ workspaceId: workspace.id, forms: data.forms, storage: data.storage });
-  }, [data, workspace.id]);
+    if (pageOutOfRange) correctPage(data);
+  }, [data, pageOutOfRange, workspace.id]);
+
+  useEffect(() => {
+    if (searchQuery === filters.q) return;
+    const timer = window.setTimeout(() => applySearch(searchQuery), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, filters.q]);
 
   function rememberFilters(next) {
     const { pathname, search: queryString, hash, state } = location;
@@ -298,6 +308,16 @@ export default function WorkspaceFiles({ session, onChanged }) {
     setNotice('');
   }
 
+  function refreshFiles() {
+    if (searchQuery !== filters.q) {
+      changeFilters({ q: searchQuery });
+      return;
+    }
+    setSelected(new Set());
+    setNotice('');
+    reload();
+  }
+
   function showDelete(files) {
     action.clearError();
     setPendingDelete(files);
@@ -312,9 +332,7 @@ export default function WorkspaceFiles({ session, onChanged }) {
       setPendingDelete(null);
       setSelected(new Set());
       setNotice(result.deleted === 1 ? 'File deleted.' : `${result.deleted} files deleted.`);
-      if (data.offset > 0 && data.files.length === ids.length) {
-        rememberFilters({ ...filters, offset: Math.max(0, data.offset - data.limit) });
-      } else reload();
+      reload();
       onChanged?.();
     });
   }
@@ -325,52 +343,55 @@ export default function WorkspaceFiles({ session, onChanged }) {
       <StorageSummary storage={storage} session={session} />
       <section className="product-panel workspace-files-panel" aria-labelledby="workspace-files-heading">
         <h2 id="workspace-files-heading">Attachments</h2>
-        <div className="workspace-file-filters">
-          <form className="workspace-file-search" onSubmit={event => { event.preventDefault(); changeFilters({ q: search.trim() }); }}>
+        <div className="workspace-file-toolbar">
+          <ProductButton styleType="secondary" className="workspace-file-filter-toggle"
+            aria-expanded={filtersOpen} aria-controls="workspace-file-filters" data-filtered={Boolean(filters.form || filters.kind || filters.sort !== initialFilters.sort) || undefined}
+            onClick={() => setFiltersOpen(open => !open)}><SlidersHorizontal size={17} aria-hidden="true" /> Filters</ProductButton>
+          <form className="workspace-file-search" role="search" aria-label="Attachments" onSubmit={event => {
+            event.preventDefault();
+            if (searchQuery !== filters.q) changeFilters({ q: searchQuery });
+          }}>
             <label className="product-search"><Search size={17} aria-hidden="true" /><input type="search" value={search} maxLength={160}
-              onChange={event => { setSearch(event.target.value); if (!event.target.value && filters.q) changeFilters({ q: '' }); }}
-              aria-label="Search filenames and forms" placeholder="Search filenames and forms" /></label>
-            <ProductButton type="submit" styleType="secondary">Search</ProductButton>
+              onChange={event => setSearch(event.target.value)} aria-label="Search filenames and forms" placeholder="Search files" /></label>
+            <ProductButton styleType="secondary" className="workspace-file-refresh" aria-label="Refresh files" title="Refresh files"
+              disabled={loading || pageOutOfRange} onClick={refreshFiles}><RefreshCw size={17} aria-hidden="true" /></ProductButton>
           </form>
-          <div className="workspace-file-filter-selects">
-            <label>Form<SelectField value={filters.form} onValueChange={form => changeFilters({ form })}
-              options={[{ value: '', label: 'All forms' }, ...forms.map(({ id, name }) => ({ value: id, label: name }))]} /></label>
-            <label>Type<SelectField value={filters.kind} onValueChange={kind => changeFilters({ kind })} options={[
-              { value: '', label: 'All files' }, { value: 'image', label: 'Images' },
-              { value: 'document', label: 'Documents' }, { value: 'other', label: 'Other' },
-            ]} /></label>
-            <label>Sort<SelectField value={filters.sort} onValueChange={sort => changeFilters({ sort })} options={[
-              { value: 'newest', label: 'Newest first' }, { value: 'oldest', label: 'Oldest first' },
-              { value: 'name', label: 'Name' }, { value: 'largest', label: 'Largest first' },
-            ]} /></label>
-          </div>
+        </div>
+        <div id="workspace-file-filters" className="workspace-file-filter-selects" role="group" aria-label="Filters" hidden={!filtersOpen}>
+          <label>Form<SelectField value={filters.form} onValueChange={form => changeFilters({ form })} aria-label="Form"
+            options={[{ value: '', label: 'All forms' }, ...forms.map(({ id, name }) => ({ value: id, label: name }))]} /></label>
+          <label>Type<SelectField value={filters.kind} onValueChange={kind => changeFilters({ kind })} aria-label="Type" options={[
+            { value: '', label: 'All files' }, { value: 'image', label: 'Images' },
+            { value: 'document', label: 'Documents' }, { value: 'other', label: 'Other' },
+          ]} /></label>
+          <label>Sort<SelectField value={filters.sort} onValueChange={sort => changeFilters({ sort })} aria-label="Sort" options={[
+            { value: 'newest', label: 'Newest first' }, { value: 'oldest', label: 'Oldest first' },
+            { value: 'name', label: 'Name' }, { value: 'largest', label: 'Largest first' },
+          ]} /></label>
         </div>
         <ProductNotice error={error}>{notice}</ProductNotice>
-        {loading && <ProductLoading label="Loading files…" />}
-        {error && <ProductButton styleType="secondary" onClick={reload}>Reload files</ProductButton>}
-        {data && !data.files.length && (
+        {(loading || pageOutOfRange) && <ProductLoading label="Loading files…" />}
+        {data && !pageOutOfRange && !data.files.length && (
           <ProductEmpty icon={File} heading={filtered ? 'No matching files' : 'No attachments yet'}
             action={filtered ? <ProductButton styleType="secondary" onClick={() => { setSearch(''); changeFilters(initialFilters); }}>Clear filters</ProductButton> : undefined}>
             {filtered ? 'Try a different search or choose another form or file type.' : 'Files submitted through your forms will appear here.'}
           </ProductEmpty>
         )}
-        {data?.files.length > 0 && (
+        {data?.files.length > 0 && !pageOutOfRange && (
           <>
             <div className="workspace-file-list-actions">
               <p>{data.total === 1 ? '1 file' : `${data.total.toLocaleString()} files`}</p>
               {canDelete && selectedFiles.length > 0 && <ProductButton styleType="danger" onClick={() => showDelete(selectedFiles)}><Trash2 size={16} aria-hidden="true" /> Delete selected ({selectedFiles.length})</ProductButton>}
             </div>
-            <FileTable files={data.files} canDelete={canDelete} selected={selected} setSelected={setSelected} onPreview={setPreview} onDelete={showDelete} />
+            <FileTable files={data.files} workspaceId={workspace.id} canDelete={canDelete} selected={selected} setSelected={setSelected} onPreview={setPreview} onDelete={showDelete} />
           </>
         )}
-        {data && (data.offset > 0 || data.total > data.limit) && (
-          <div className="workspace-file-pagination">
-            <p>{data.files.length ? `${data.offset + 1}–${data.offset + data.files.length} of ${data.total}` : 'No files on this page'}</p>
-            <div className="product-actions">
-              <ProductButton styleType="secondary" disabled={data.offset === 0} onClick={() => changeFilters({ offset: Math.max(0, data.offset - data.limit) })}>Previous</ProductButton>
-              <ProductButton styleType="secondary" disabled={data.offset + data.limit >= data.total} onClick={() => changeFilters({ offset: data.offset + data.limit })}>Next</ProductButton>
-            </div>
-          </div>
+        {data && !pageOutOfRange && (data.offset > 0 || data.total > data.limit) && (
+          <nav className="product-pagination" aria-label="Attachment pagination">
+            <p>{data.offset + 1}–{data.offset + data.files.length} of {data.total.toLocaleString()}</p>
+            <ProductButton styleType="secondary" disabled={data.offset === 0} onClick={() => changeFilters({ offset: Math.max(0, data.offset - data.limit) })}><ChevronLeft size={16} aria-hidden="true" /> Previous</ProductButton>
+            <ProductButton styleType="secondary" disabled={data.offset + data.limit >= data.total} onClick={() => changeFilters({ offset: data.offset + data.limit })}>Next <ChevronRight size={16} aria-hidden="true" /></ProductButton>
+          </nav>
         )}
       </section>
       {preview && <FilePreview file={preview} files={data?.files} onSelect={setPreview} workspaceId={workspace.id} onClose={() => setPreview(null)} />}

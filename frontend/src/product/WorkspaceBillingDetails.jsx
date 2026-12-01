@@ -1,6 +1,8 @@
+import { Trash2 } from 'lucide-react';
 import { useId, useState } from 'react';
 import SelectField from '../SelectField.jsx';
 import { productApi, useProductAction, useProductResource } from './api';
+import { workspaceBillingPath } from './billing-workspace';
 import { ProductButton, ProductConfirm, ProductLoading, ProductNotice, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UserJotButton } from './WorkspaceUserJot';
@@ -37,7 +39,7 @@ const verificationLabels = {
 };
 const supportedTaxTypes = 'https://docs.stripe.com/api/tax_ids/customer_create#customer_create_tax_id-type';
 
-function CustomerDetailsForm({ saved, onSaved }) {
+function CustomerDetailsForm({ workspaceId, saved, onSaved }) {
   const action = useProductAction();
   const countryHint = useId();
   const [notice, setNotice] = useState('');
@@ -54,7 +56,7 @@ function CustomerDetailsForm({ saved, onSaved }) {
     const address = Object.fromEntries(billingAddress.map(([key]) => [key, fields.get(key).trim()]));
     if (Object.keys(address).some(key => address[key] !== saved.address[key])) body.address = address;
     void action.run(async () => {
-      const updated = await productApi(path, { method: 'PATCH', body });
+      const updated = await productApi(workspaceBillingPath(path, workspaceId), { method: 'PATCH', body });
       setNotice('Billing information saved.');
       onSaved(updated);
     });
@@ -86,13 +88,13 @@ function CustomerDetailsForm({ saved, onSaved }) {
   );
 }
 
-function TaxIdRow({ taxId, onRemoved }) {
+function TaxIdRow({ workspaceId, taxId, onRemoved }) {
   const action = useProductAction();
   const { id, type, value, verification } = taxId;
 
   function remove() {
     return action.run(async () => {
-      await productApi(`${path}/tax-ids/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await productApi(workspaceBillingPath(`${path}/tax-ids/${encodeURIComponent(id)}`, workspaceId), { method: 'DELETE' });
       onRemoved();
     });
   }
@@ -105,12 +107,13 @@ function TaxIdRow({ taxId, onRemoved }) {
       </div>
       {verification && <span className="product-pill" data-state={verification === 'verified' ? 'good' : undefined}>{verificationLabels[verification]}</span>}
       <ProductConfirm title="Remove this tax ID?" description="Stripe will remove this ID from your customer record for future invoices."
-        confirmText="Remove tax ID" onConfirm={remove} error={action.error} busy={action.busy} />
+        confirmText="Remove tax ID" triggerIcon={Trash2} triggerLabel={`Remove tax ID ending in ${value.slice(-4)}`}
+        onConfirm={remove} error={action.error} busy={action.busy} />
     </li>
   );
 }
 
-function TaxIds({ resource, onChanged }) {
+function TaxIds({ workspaceId, resource, onChanged }) {
   const action = useProductAction();
   const [type, setType] = useState('');
   const [notice, setNotice] = useState('');
@@ -122,7 +125,7 @@ function TaxIds({ resource, onChanged }) {
     const fields = new FormData(form);
     setNotice('');
     void action.run(async () => {
-      await productApi(path + '/tax-ids', {
+      await productApi(workspaceBillingPath(path + '/tax-ids', workspaceId), {
         method: 'POST',
         body: { type: type === 'other' ? fields.get('otherType') : type, value: fields.get('value') },
       });
@@ -142,7 +145,7 @@ function TaxIds({ resource, onChanged }) {
       {resource.loading && <ProductLoading label="Loading tax IDs…" />}
       {resource.error && <div className="product-actions"><ProductButton styleType="secondary" onClick={resource.reload}>Reload tax IDs</ProductButton></div>}
       {taxIds?.length > 0 && <ul className="product-team-list product-invoice-list">
-        {taxIds.map(taxId => <TaxIdRow key={taxId.id} taxId={taxId} onRemoved={() => {
+        {taxIds.map(taxId => <TaxIdRow key={taxId.id} workspaceId={workspaceId} taxId={taxId} onRemoved={() => {
           setNotice('Tax ID removed from Stripe.');
           resource.reload();
           onChanged();
@@ -192,7 +195,8 @@ function InvoiceBillingSnapshot({ billing, saved, taxIds }) {
 }
 
 function LatestInvoice({ workspaceId, saved, taxIds, onOpenSupport }) {
-  const resource = useProductResource(path + '/latest-draft', workspaceId);
+  const invoicePath = workspaceBillingPath(path + '/latest-draft', workspaceId);
+  const resource = useProductResource(invoicePath, workspaceId);
   const action = useProductAction();
   const format = useProductDate(invoiceDate);
   const [notice, setNotice] = useState('');
@@ -205,7 +209,7 @@ function LatestInvoice({ workspaceId, saved, taxIds, onOpenSupport }) {
   function sync() {
     setNotice('');
     void action.run(async () => {
-      await productApi(path + '/latest-draft', { method: 'POST', body: {
+      await productApi(invoicePath, { method: 'POST', body: {
         invoiceId: draft.id,
         savedRegistrationNumber: draft.savedRegistrationNumber,
         draftRegistrationNumber: draft.registrationNumber,
@@ -248,8 +252,8 @@ function LatestInvoice({ workspaceId, saved, taxIds, onOpenSupport }) {
 }
 
 export default function WorkspaceBillingDetails({ workspaceId, onClose }) {
-  const resource = useProductResource(path, workspaceId);
-  const taxes = useProductResource(path + '/tax-ids', workspaceId);
+  const resource = useProductResource(workspaceBillingPath(path, workspaceId), workspaceId);
+  const taxes = useProductResource(workspaceBillingPath(path + '/tax-ids', workspaceId), workspaceId);
   const [saved, setSaved] = useState(null);
   const [invoiceRevision, setInvoiceRevision] = useState(0);
   const current = saved ?? resource.data;
@@ -265,17 +269,17 @@ export default function WorkspaceBillingDetails({ workspaceId, onClose }) {
   }
 
   return (
-    <WorkspaceDialog title="Billing information" description="Update the business details used on your Stripe invoices." onClose={onClose} wide>
+    <WorkspaceDialog title="Billing information" description="Update the business details used on your Stripe invoices." onClose={onClose} size="medium"
+      footer={close => <ProductButton styleType="secondary" onClick={close}>Close</ProductButton>}>
       {close => <>
         <ProductNotice error={resource.error} />
         {resource.loading && <ProductLoading label="Loading billing information…" />}
         {resource.error && <div className="product-actions"><ProductButton styleType="secondary" onClick={resource.reload}>Reload billing information</ProductButton></div>}
         {current && <>
-          <CustomerDetailsForm saved={current} onSaved={updateDetails} />
-          <TaxIds resource={taxes} onChanged={refreshInvoice} />
+          <CustomerDetailsForm workspaceId={workspaceId} saved={current} onSaved={updateDetails} />
+          <TaxIds workspaceId={workspaceId} resource={taxes} onChanged={refreshInvoice} />
           <LatestInvoice key={invoiceRevision} workspaceId={workspaceId} saved={current} taxIds={taxes.data?.taxIds} onOpenSupport={close} />
         </>}
-        <div className="product-actions product-billing-addon-actions"><ProductButton styleType="text" onClick={close}>Close</ProductButton></div>
       </>}
     </WorkspaceDialog>
   );

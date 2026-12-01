@@ -20,7 +20,9 @@ const config = loadConfig({
 
 async function checkoutTest(t) {
   const sessions = new Map();
+  const subscriptions = new Map();
   const attempts = [];
+  const subscriptionReads = [];
   const creates = [];
   const priceReads = [];
   const overrides = {};
@@ -62,6 +64,11 @@ async function checkoutTest(t) {
         return structuredClone(session);
       },
     } },
+    subscriptions: { retrieve: async id => {
+      subscriptionReads.push(id);
+      await overrides.beforeSubscription?.(id);
+      return structuredClone(subscriptions.get(id));
+    } },
   };
   const app = createApp(config, { stripeClient: stripe });
   const server = app.app.listen(0, "127.0.0.1");
@@ -98,7 +105,7 @@ async function checkoutTest(t) {
   const start = (owner, plan = "pro", interval = "month") => call("/billing/checkout", {
     cookie: owner.cookie, body: { plan, interval },
   });
-  return { sessions, attempts, creates, priceReads, overrides, db: app.store.db, call, signIn, pending, recover, start };
+  return { sessions, subscriptions, subscriptionReads, attempts, creates, priceReads, overrides, db: app.store.db, call, signIn, pending, recover, start };
 }
 
 test("checkout previews configured recurring prices and validates the amount and currency before opening Stripe", async t => {
@@ -144,6 +151,11 @@ test("checkout previews configured recurring prices and validates the amount and
   assert.equal(creates[0].currency, "inr");
   assert.deepEqual(creates[0].adaptive_pricing, { enabled: false });
   assert.deepEqual(creates[0].line_items, [{ price: "price_pro_month", quantity: 1 }, { price: "price_seat_month", quantity: 2 }]);
+  const returned = new URL(creates[0].success_url);
+  assert.equal(returned.searchParams.get("workspace"), owner.workspace);
+  assert.equal(returned.searchParams.get("session_id"), "{CHECKOUT_SESSION_ID}");
+  assert.ok(creates[0].success_url.endsWith("&session_id={CHECKOUT_SESSION_ID}"));
+  assert.equal(new URL(creates[0].cancel_url).searchParams.get("workspace"), owner.workspace);
   assert.deepEqual((await checkout(139900)).body, accepted.body);
   assert.equal(creates.length, 1);
   const beforeRecovery = priceReads.length;
@@ -152,6 +164,75 @@ test("checkout previews configured recurring prices and validates the amount and
     quote: { subtotal: 139900, currency: "inr" },
   });
   assert.equal(priceReads.length, beforeRecovery);
+});
+
+test("checkout return reconciles deferred paid subscriptions only for the initiating workspace", async t => {
+  const { db, call, signIn, sessions, subscriptions, subscriptionReads, overrides, start, attempts } = await checkoutTest(t);
+  const owner = await signIn("return-owner@example.test");
+  const member = await signIn("return-member@example.test");
+  const active = () => ({ ...db.prepare("SELECT plan, stripe_subscription, checkout_key FROM workspaces WHERE id = ?").get(owner.workspace) });
+  const result = await call("/billing/checkout", { cookie: owner.cookie, body: {
+    plan: "pro", interval: "month", capacityPacks: { seats: 2 }, workspace: owner.workspace,
+  } });
+  assert.equal(result.status, 200);
+  const [session] = sessions.values();
+  const check = ({ cookie = owner.cookie, sessionId = session.id, origin } = {}) => call("/billing/checkout/return", {
+    cookie, origin, body: { workspace: owner.workspace, sessionId },
+  });
+  assert.equal((await check({ cookie: member.cookie })).status, 409);
+  db.prepare("INSERT INTO memberships (workspace, user_id, role) VALUES (?, ?, 'member')").run(owner.workspace, member.user);
+  await call("/workspace/switch", { cookie: member.cookie, body: { id: owner.workspace } });
+  assert.equal((await check({ cookie: member.cookie })).status, 403);
+  assert.equal((await check({ origin: "https://other.example.test" })).status, 403);
+  assert.deepEqual((await check({ sessionId: "cs_wrong_session" })).body, { status: "unavailable" });
+  assert.deepEqual(attempts, []);
+
+  const switched = await call("/workspace", { cookie: owner.cookie, body: { name: "Other billing workspace" } });
+  assert.equal(switched.status, 201);
+  assert.equal((await check()).status, 409);
+  for (const resource of ["invoices", "checkout/pending", "details", "details/tax-ids", "addons"]) {
+    assert.equal((await call(`/billing/${resource}?workspace=${owner.workspace}`, { cookie: owner.cookie })).status, 409);
+  }
+  assert.equal((await call("/billing/portal", { cookie: owner.cookie, body: { workspace: owner.workspace } })).status, 409);
+  assert.deepEqual(attempts, []);
+  await call("/workspace/switch", { cookie: owner.cookie, body: { id: owner.workspace } });
+
+  assert.deepEqual((await check()).body, { status: "pending" });
+  Object.assign(session, { status: "complete", subscription: "sub_fixture", payment_status: "unpaid" });
+  assert.deepEqual((await check()).body, { status: "pending" });
+  assert.deepEqual(subscriptionReads, []);
+  assert.equal(active().plan, "free");
+  session.payment_status = "paid";
+  const customer = session.customer;
+  session.customer = "cus_mismatch";
+  assert.equal((await check()).status, 502);
+  assert.deepEqual(subscriptionReads, []);
+  session.customer = customer;
+
+  const subscription = {
+    id: session.subscription, status: "incomplete", customer, metadata: { workspaceId: owner.workspace },
+    items: { data: [{ price: { id: "price_pro_month" }, quantity: 1 }, { price: { id: "price_seat_month" }, quantity: 2 }] },
+  };
+  subscriptions.set(subscription.id, subscription);
+  assert.deepEqual((await check()).body, { status: "pending" });
+  assert.equal(active().plan, "free");
+  subscription.status = "active";
+
+  const stableKey = active().checkout_key;
+  overrides.beforeSubscription = () => db.prepare("UPDATE workspaces SET checkout_key = 'a-replacement' WHERE id = ?").run(owner.workspace);
+  assert.deepEqual((await check()).body, { status: "pending" });
+  assert.deepEqual(active(), { plan: "free", stripe_subscription: null, checkout_key: "a-replacement" });
+  delete overrides.beforeSubscription;
+  db.prepare("UPDATE workspaces SET checkout_key = ? WHERE id = ?").run(stableKey, owner.workspace);
+
+  assert.deepEqual((await check()).body, { status: "current" });
+  assert.deepEqual(active(), { plan: "pro", stripe_subscription: subscription.id, checkout_key: null });
+  assert.equal(db.prepare("SELECT quantity FROM workspace_capacity_addons WHERE workspace = ? AND sku = 'seats'").get(owner.workspace).quantity, 2);
+  const lastRead = subscriptionReads.length;
+  assert.deepEqual((await check()).body, { status: "current" });
+  assert.equal(subscriptionReads.length, lastRead);
+  assert.equal((await start(owner)).status, 409);
+  assert.equal(attempts.some(item => item.operation === "expire"), false);
 });
 
 test("a missing add-on price keeps other checkout prices available", async t => {

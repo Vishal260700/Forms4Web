@@ -1,10 +1,11 @@
 import { ArrowUpRight, CreditCard, Gauge, HardDrive, Mail, Plus, ReceiptText, Sparkles, UsersRound } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { planName } from '../content/plans';
 import { productApi, useProductAction, useProductResource } from './api';
 import { checkoutSubtotal, formatBillingAmount } from './billing-money';
-import { ProductButton, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
+import { workspaceBillingPath } from './billing-workspace';
+import { ProductButton, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader, useProductDate } from './components';
 import WorkspaceDialog from './WorkspaceDialog';
 import { UserJotButton, useWorkspaceUserJot } from './WorkspaceUserJot';
 import WorkspaceBillingDetails from './WorkspaceBillingDetails';
@@ -34,11 +35,11 @@ function goToStripe(value) {
   window.location.assign(url.href);
 }
 
-function InvoiceHistory() {
+function InvoiceHistory({ workspaceId }) {
   const [cursors, setCursors] = useState([null]);
   const cursor = cursors.at(-1);
-  const path = '/billing/invoices' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '');
-  const { data, error, loading, reload } = useProductResource(path);
+  const path = workspaceBillingPath('/billing/invoices', workspaceId, cursor ? { cursor } : {});
+  const { data, error, loading, reload } = useProductResource(path, workspaceId);
   const date = useProductDate(invoiceDateFormat);
   const invoices = data?.invoices ?? [];
 
@@ -162,7 +163,7 @@ function CheckoutAddonsDialog({ canManage, canPay, canEdit, interval, onInterval
   const selectedWithoutPrice = prices.data && [...enabled].some(sku => !rates[sku] && (sku === 'whiteLabel' ? whiteLabel : Number(capacity[sku]) > 0));
 
   return (
-    <WorkspaceDialog title="Subscription add-ons" description="Add capacity or remove email branding with a Pro or Agency subscription." onClose={onClose}>
+    <WorkspaceDialog title="Subscription add-ons" description="Add capacity or remove email branding with a Pro or Agency subscription." size="medium" onClose={onClose}>
       {close => (
         <>
           {canEdit && <div className="product-upgrade-toolbar"><BillingCycleSelector interval={interval} onInterval={onInterval} /></div>}
@@ -219,8 +220,8 @@ function AddonReview({ quote, processing }) {
   );
 }
 
-function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpdate, target }) {
-  const resource = useProductResource(canManage && canPay ? '/billing/addons' : null);
+function SubscriptionAddonsDialog({ workspaceId, canPay, canManage, onClose, onPortal, onUpdate, target }) {
+  const resource = useProductResource(canManage && canPay ? workspaceBillingPath('/billing/addons', workspaceId) : null, workspaceId);
   const [draft, setDraft] = useState({});
   const [quote, setQuote] = useState(null);
   const [outcome, setOutcome] = useState(null);
@@ -243,7 +244,7 @@ function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpda
 
   function review() {
     setOutcome(null);
-    void run(async () => setQuote(await productApi('/billing/addons/review', {
+    void run(async () => setQuote(await productApi(workspaceBillingPath('/billing/addons/review', workspaceId), {
       method: 'POST', body: { quantities: eligibleChanges },
     })));
   }
@@ -259,7 +260,7 @@ function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpda
 
   function confirm() {
     void run(async () => {
-      const response = await productApi('/billing/addons/apply', { method: 'POST', body: { quote: quote.quote } });
+      const response = await productApi(workspaceBillingPath('/billing/addons/apply', workspaceId), { method: 'POST', body: { quote: quote.quote } });
       setOutcome(response);
       if (response.status !== 'processing') {
         setQuote(null);
@@ -271,7 +272,7 @@ function SubscriptionAddonsDialog({ canPay, canManage, onClose, onPortal, onUpda
   }
 
   return (
-    <WorkspaceDialog title="Subscription add-ons" description="Manage the add-ons billed with your existing subscription." onClose={onClose} busy={busy}>
+    <WorkspaceDialog title="Subscription add-ons" description="Manage the add-ons billed with your existing subscription." size="medium" onClose={onClose} busy={busy}>
       {close => (
         <>
           <ProductNotice error={error || resource.error}>
@@ -341,7 +342,7 @@ function UsageCard({ workspace }) {
 
 function PendingCheckout({ workspaceId, returned, onRefresh, onResolved }) {
   const path = '/billing/checkout/pending';
-  const { data, error, reload } = useProductResource(path, workspaceId);
+  const { data, error, reload } = useProductResource(workspaceBillingPath(path, workspaceId), workspaceId);
   const action = useProductAction();
   const [discard, setDiscard] = useState(null);
   const [notice, setNotice] = useState('');
@@ -362,7 +363,7 @@ function PendingCheckout({ workspaceId, returned, onRefresh, onResolved }) {
   async function resolve(operation, currentReference, selectionToEdit) {
     setNotice('');
     return action.run(async () => {
-      const result = await productApi(path, { method: 'POST', body: { action: operation, reference: currentReference } });
+      const result = await productApi(path, { method: 'POST', body: { action: operation, reference: currentReference, workspace: workspaceId } });
       if (operation === 'resume' && result.url) {
         goToStripe(result.url);
         return;
@@ -410,7 +411,7 @@ function PendingCheckout({ workspaceId, returned, onRefresh, onResolved }) {
     {discard && <WorkspaceDialog title={editing ? 'Edit your checkout selection?' : 'Discard this checkout?'}
       description={editing ? 'The current payment link will expire. Review your plan and add-ons at current prices before starting a new checkout.' :
         'This checkout link will expire. You can start a new checkout with a different selection.'}
-      busy={action.busy} onClose={() => { setDiscard(null); action.clearError(); }}>
+      size="compact" danger={!editing} busy={action.busy} onClose={() => { setDiscard(null); action.clearError(); }}>
       {close => <>
         <ProductNotice error={action.error} />
         <div className="product-actions">
@@ -484,11 +485,57 @@ function AgencyUpgradeFlow({ workspace, availability, onClose, onRefresh, onPort
     onSupport={close => { close(); void support.open({ to: 'messages', compose: { text: 'I need help upgrading my Forms4Web subscription to Agency.' } }); }} />;
 }
 
-export default function BillingPage({ session, onRefresh }) {
+function CheckoutReturnStatus({ workspace, sessionId, revision, onRefresh, onDismiss }) {
+  const active = workspace.hasSubscription && workspace.plan !== 'free';
+  const workspaceId = workspace.id;
+  const refreshBilling = useEffectEvent(onRefresh);
+  const request = useMemo(() => sessionId ? { method: 'POST', body: { workspace: workspaceId, sessionId } } : undefined, [workspaceId, sessionId]);
+  const retryDelay = useMemo(() => {
+    let checks = 0;
+    return (data, error) => {
+      checks++;
+      const retryable = data?.status === 'pending' || (error && (!error.status || error.status >= 500));
+      return checks < 3 && retryable ? 2500 : 0;
+    };
+  }, [workspaceId, sessionId, revision]);
+  const recovery = useProductResource(!active && request ? '/billing/checkout/return' : null, workspaceId, retryDelay, request);
+  const state = recovery.data?.status;
+
+  useEffect(() => {
+    if (state === 'current') refreshBilling();
+  }, [state]);
+
+  useEffect(() => {
+    if (active || sessionId) return;
+    let checks = 0;
+    let timer;
+    function check() {
+      refreshBilling();
+      checks++;
+      if (checks < 3) timer = window.setTimeout(check, 2500);
+    }
+    timer = window.setTimeout(check, 0);
+    return () => window.clearTimeout(timer);
+  }, [workspaceId, active, sessionId, revision]);
+
+  if (active) return <ProductNotice>The {planName(workspace.plan)} subscription is active for this workspace.</ProductNotice>;
+  if (recovery.loading) return <ProductLoading label="Checking your checkout with Stripe…" />;
+  if (state === 'expired' || state === 'unavailable') return <div className="product-inline-note" role="status">
+    <p>{state === 'expired' ? 'This checkout has expired.' : 'This checkout is unavailable for this workspace.'}</p>
+    <ProductButton styleType="text" onClick={onDismiss}>Back to billing</ProductButton>
+  </div>;
+  return <>
+    {recovery.error && <ProductNotice error={recovery.error} />}
+    <p className="product-inline-note" role="status">Your plan will update once Stripe confirms checkout.</p>
+  </>;
+}
+
+function BillingPage({ session, onRefresh }) {
   const { workspace, capabilities } = session;
   const [params, setParams] = useSearchParams();
   const [showBillingDetails, setShowBillingDetails] = useState(false);
   const [invoiceRevision, setInvoiceRevision] = useState(0);
+  const [checkoutRevision, setCheckoutRevision] = useState(0);
   const [whiteLabel, setWhiteLabel] = useState(false);
   const [capacity, setCapacity] = useState({});
   const action = useProductAction();
@@ -497,6 +544,7 @@ export default function BillingPage({ session, onRefresh }) {
   const cycle = params.get('cycle');
   const selectedPlan = params.get('plan');
   const checkoutResult = params.get('checkout');
+  const returnedSession = params.get('session_id');
   const portalReturn = params.get('portal') === 'return';
   const addOnTarget = params.get('addons');
   const showAddons = addOnTarget === 'true' || addOnTarget === 'storage';
@@ -516,7 +564,7 @@ export default function BillingPage({ session, onRefresh }) {
     ? '/billing/plan-changes?workspace=' + encodeURIComponent(workspace.id) : null, workspace.id);
   const agencyChange = planChange.data;
   const canShowAgencyChange = agencyChange?.state === 'ready' || agencyChange?.state === 'pending';
-  const checkoutPending = checkoutResult === 'success' && !workspace.hasSubscription;
+  const checkoutReturned = checkoutResult === 'success';
   const addonsEnabled = new Set([...(capabilities?.capacityCheckout ?? []), ...(capabilities?.whiteLabelCheckout ? ['whiteLabel'] : [])]);
   const capacityPacks = Object.fromEntries(
     Object.entries(capacity).filter(([sku]) => addonsEnabled.has(sku)).map(([sku, value]) => [sku, Number(value || 0)]),
@@ -575,7 +623,7 @@ export default function BillingPage({ session, onRefresh }) {
 
   function openPortal() {
     void portalAction.run(async () => {
-      const { url } = await productApi('/billing/portal', { method: 'POST' });
+      const { url } = await productApi('/billing/portal', { method: 'POST', body: { workspace: workspace.id } });
       goToStripe(url);
     });
   }
@@ -604,7 +652,7 @@ export default function BillingPage({ session, onRefresh }) {
     action.clearError();
     portalAction.clearError();
     changeParams(next => {
-      for (const key of ['checkout', 'addons', 'planChange', 'feature']) next.delete(key);
+      for (const key of ['checkout', 'session_id', 'addons', 'planChange', 'feature']) next.delete(key);
       next.set('plan', selection.plan);
       next.set('cycle', selection.interval === 'year' ? 'annual' : 'monthly');
       next.set('upgrade', 'true');
@@ -618,10 +666,20 @@ export default function BillingPage({ session, onRefresh }) {
     setInvoiceRevision(revision => revision + 1);
   }
 
+  function refreshFromPage() {
+    refreshBilling();
+    if (checkoutReturned) setCheckoutRevision(revision => revision + 1);
+  }
+
   return (
     <>
       <ProductSectionHeader title="Billing & usage">Manage the plan and submission allowance for {workspace.name}.</ProductSectionHeader>
-      <ProductNotice error={showUpgrade ? null : action.error}>{checkoutPending ? 'Checkout returned. Your plan will update once payment is confirmed.' : null}</ProductNotice>
+      <ProductNotice error={showUpgrade ? null : action.error} />
+      {checkoutReturned && canPay && <CheckoutReturnStatus key={returnedSession || 'legacy'} workspace={workspace}
+        sessionId={returnedSession} revision={checkoutRevision} onRefresh={refreshBilling} onDismiss={() => changeParams(next => {
+          next.delete('checkout');
+          next.delete('session_id');
+        })} />}
       {portalReturn && showPortal && <p className="product-inline-note" role="status">Billing changes may take a moment to appear after you return from Stripe.</p>}
       {checkoutResult === 'cancelled' && <p className="product-inline-note" role="status">You returned from checkout without completing it.</p>}
       <div className="product-billing-overview">
@@ -641,15 +699,15 @@ export default function BillingPage({ session, onRefresh }) {
               {showPortal && <ProductButton styleType="secondary" disabled={billingBusy} onClick={openPortal}>
                 {workspace.hasSubscription ? 'Manage subscription' : 'Billing portal'}
               </ProductButton>}
-              {canPay && (checkoutPending || (showPortal && (workspace.hasSubscription || portalReturn))) &&
-                <ProductButton styleType="secondary" disabled={billingBusy || status.loading} onClick={refreshBilling}>Refresh billing</ProductButton>}
+              {canPay && (checkoutReturned || (showPortal && (workspace.hasSubscription || portalReturn))) &&
+                <ProductButton styleType="secondary" disabled={billingBusy || status.loading} onClick={refreshFromPage}>Refresh billing</ProductButton>}
             </div>
           </CurrentSubscription>
           {showPortal && portalAction.error && <ProductNotice error={portalAction.error} />}
           {showPortal && (portalAction.error || subscription?.portalPlanChangesRestricted) &&
             <SubscriptionPlanSupport portalUnavailable={Boolean(portalAction.error)} otherChanges={canShowAgencyChange} />}
           {status.error && <ProductNotice error={status.error} />}
-          {showPortal && !workspace.hasSubscription && <PendingCheckout workspaceId={workspace.id} returned={checkoutResult === 'cancelled'}
+          {showPortal && !workspace.hasSubscription && !checkoutReturned && <PendingCheckout workspaceId={workspace.id} returned={checkoutResult === 'cancelled'}
             onRefresh={onRefresh} onResolved={checkoutResolved} />}
           {workspace.whiteLabel && <p className="product-inline-note">Email branding removal is active.</p>}
           {ownedPacks.length > 0 && <ul className="product-upgrade-benefits" aria-label="Active capacity add-ons">{ownedPacks.map(([sku, quantity]) => {
@@ -659,10 +717,10 @@ export default function BillingPage({ session, onRefresh }) {
         </section>
         <UsageCard workspace={workspace} />
       </div>
-      {showPortal && <InvoiceHistory key={invoiceRevision} />}
+      {showPortal && <InvoiceHistory key={invoiceRevision} workspaceId={workspace.id} />}
       {showPortal && showBillingDetails && <WorkspaceBillingDetails key={workspace.id} workspaceId={workspace.id} onClose={() => setShowBillingDetails(false)} />}
       {showAddons && (workspace.hasSubscription
-        ? <SubscriptionAddonsDialog canPay={canPay} canManage={canManage} onClose={closeAddons} target={addOnTarget}
+        ? <SubscriptionAddonsDialog workspaceId={workspace.id} canPay={canPay} canManage={canManage} onClose={closeAddons} target={addOnTarget}
             onPortal={openPortal}
             onUpdate={refreshBilling} />
         : <CheckoutAddonsDialog canManage={canManage} canPay={canPay} canEdit={canSetCheckoutAddons} interval={interval} onInterval={setBillingCycle}
@@ -684,4 +742,29 @@ export default function BillingPage({ session, onRefresh }) {
         onClose={closeAgencyChange} onRefresh={refreshBilling} onPortal={openPortal} portalBusy={portalAction.busy} portalError={portalAction.error} />}
     </>
   );
+}
+
+export default function WorkspaceBilling({ session, onSession, onRefresh }) {
+  const [params] = useSearchParams();
+  const requested = params.get('workspace');
+  const switchAction = useProductAction();
+  if (!requested || requested === session.workspace.id) return <BillingPage session={session} onRefresh={onRefresh} />;
+  const target = session.workspaces.find(workspace => workspace.id === requested && workspace.role === 'owner');
+
+  function openBilling() {
+    void switchAction.run(async () => {
+      const next = await productApi('/workspace/switch', { method: 'POST', body: { id: target.id } });
+      onSession(next);
+    });
+  }
+
+  return <section className="product-panel">
+    <h1>{target ? `Open billing for ${target.name}` : 'Billing link unavailable'}</h1>
+    <p>{target ? 'This billing link belongs to a different workspace.' : 'Only the workspace owner can open this billing link.'}</p>
+    <ProductNotice error={switchAction.error} />
+    <div className="product-actions">
+      {target && <ProductButton disabled={switchAction.busy} onClick={openBilling}>Open workspace billing</ProductButton>}
+      <ProductLink styleType="secondary" to="/app/billing">Current workspace billing</ProductLink>
+    </div>
+  </section>;
 }

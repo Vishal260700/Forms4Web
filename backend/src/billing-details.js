@@ -70,13 +70,14 @@ function taxId(data) {
   };
 }
 
-export function registerBillingDetails({ router, auth, store, stripe, configured, provider, safeInvoiceUrl }) {
+export function registerBillingDetails({ router, auth, store, stripe, configured, provider, safeInvoiceUrl, requireWorkspace }) {
   const { db } = store;
   const { requireSession, requireOwner, protectMutation } = auth;
   const customerForWorkspace = db.prepare("SELECT stripe_customer FROM workspaces WHERE id = ?");
   const route = "/billing/details";
 
   async function withCustomer(req, _res, next) {
+    requireWorkspace(req.actor, req.query.workspace);
     const { workspace } = req.actor;
     const customerId = (await customerForWorkspace.get(workspace))?.stripe_customer;
     if (!customerId) throw new HttpError(404, "This workspace does not have a billing account yet.");

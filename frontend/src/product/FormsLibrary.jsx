@@ -1,11 +1,12 @@
-import { ArrowDown, ArrowUp, ClipboardList, Copy, Ellipsis, FileText, GripVertical, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ClipboardList, Copy, Ellipsis, FileText, GripVertical, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { templates } from '../content/catalog.js';
 import { planName } from '../content/plans.js';
-import { productApi, useProductAction, useProductResource } from './api';
+import { productApi, useProductAction } from './api';
 import { useProductDate, ProductButton, ProductCopy, ProductEmpty, ProductLink, ProductLoading, ProductNotice, ProductSectionHeader } from './components';
 import RecipientPicker from './RecipientPicker';
+import WorkspaceDialog from './WorkspaceDialog';
 import { LinkedEmailsDialog, useLinkedAddresses } from './WorkspaceLinkedEmails';
 import { useFormReorder } from './useFormReorder';
 import './forms-library.css';
@@ -29,36 +30,6 @@ export function LegacyCreateForm({ canManage }) {
   return <Navigate to={{ pathname: '/app/forms', search: next.toString() }} replace />;
 }
 
-function FormDialog({ title, description, busy, onClose, children }) {
-  const heading = useId();
-  const details = useId();
-  const dialog = useRef(null);
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element || element.open) return;
-    element.showModal();
-    element.querySelector('[name="name"]')?.focus({ preventScroll: true });
-  }, []);
-
-  function dismiss() {
-    dialog.current?.close();
-    onClose();
-  }
-
-  return (
-    <dialog ref={dialog} className="product-dialog product-library-dialog" aria-labelledby={heading} aria-describedby={details}
-      onCancel={(event) => { event.preventDefault(); if (!busy) dismiss(); }}>
-      <div className="product-library-dialog-header">
-        <h2 id={heading}>{title}</h2>
-        <button className="product-icon-button" type="button" aria-label="Close dialog" disabled={busy} onClick={dismiss}><X size={20} aria-hidden="true" /></button>
-      </div>
-      <p id={details}>{description}</p>
-      {children(dismiss)}
-    </dialog>
-  );
-}
-
 function FormRecipients({ recipientEmails, setRecipientEmails, resource, plan, disabled, onManage }) {
   const { data, loading, error, reload } = resource;
   if (loading) return <ProductLoading label="Loading linked emails…" />;
@@ -78,16 +49,22 @@ function FormRecipients({ recipientEmails, setRecipientEmails, resource, plan, d
   );
 }
 
-function CreateFormDialog({ session, onCreated, onClose, params }) {
+function CreateFormDialog({ session, onCreated, onClose, params, workspaceAction, restoreWorkspace }) {
   const template = templates.find((entry) => entry.slug === params.get('template'));
   const type = params.get('type') || params.get('template');
-  const [name, setName] = useState(template?.title || (Object.hasOwn(formTypes, type) ? formTypes[type] : ''));
+  const suggestedName = template?.title || (Object.hasOwn(formTypes, type) ? formTypes[type] : '');
+  const customized = Boolean(suggestedName);
+  const [name, setName] = useState(suggestedName);
   const [website, setWebsite] = useState('');
   const [recipientEmails, setRecipientEmails] = useState([session.user.email]);
   const [managingAddresses, setManagingAddresses] = useState(false);
-  const addresses = useLinkedAddresses(session.workspace.id);
-  const { busy, error, run } = useProductAction();
+  const [requestId] = useState(() => crypto.randomUUID());
+  const addresses = useLinkedAddresses(customized ? session.workspace.id : null);
+  const { busy, error, run, clearError } = useProductAction();
   const owner = session.workspace.role === 'owner';
+  const workspaceChanged = error?.status === 412 || addresses.error?.status === 412;
+  const working = busy || workspaceAction.busy;
+  const canCreate = !working && !workspaceChanged && Boolean(name.trim()) && (!customized || (addresses.data && recipientEmails.length > 0));
 
   function updateAddresses(next) {
     addresses.update(next);
@@ -100,42 +77,54 @@ function CreateFormDialog({ session, onCreated, onClose, params }) {
 
   function create(event) {
     event.preventDefault();
+    if (!canCreate) return;
     void run(async () => {
       const { form } = await productApi('/forms', {
         method: 'POST',
-        body: { name: name.trim(), websiteUrl: website.trim(), recipientEmails, templateSlug: template?.slug },
+        body: {
+          name: name.trim(), workspace: session.workspace.id, requestId,
+          ...(customized && { websiteUrl: website.trim(), recipientEmails, templateSlug: template?.slug }),
+        },
       });
       onCreated(form);
     });
   }
 
   return <>
-    <FormDialog title="Create a form" description="Connect a website form and get a new access key to receive its submissions." busy={busy} onClose={onClose}>
+    <WorkspaceDialog title="Create a form" description={`Create a form in ${session.workspace.name} and get its access key.`} busy={working} onClose={onClose}>
       {(dismiss) => <>
         <ProductNotice error={error} />
+        <ProductNotice error={workspaceAction.error} />
+        {workspaceChanged && <ProductButton styleType="secondary" disabled={working} onClick={() => restoreWorkspace(() => {
+          clearError();
+          addresses.reload();
+        })}>Restore {session.workspace.name}</ProductButton>}
         <form className="product-fields" onSubmit={create}>
-          <label>Form name<input required name="name" autoFocus maxLength={100} placeholder="Contact form" value={name} onChange={(event) => setName(event.target.value)} /></label>
-          <label>Website URL (optional)
-            <input name="website" inputMode="url" autoComplete="url" maxLength={2000} placeholder="example.com" value={website} onChange={(event) => setWebsite(event.target.value)} />
-            <span className="product-field-hint">You can add this later in form settings. Use <code>localhost</code> for local testing.</span>
-          </label>
-          <FormRecipients recipientEmails={recipientEmails} setRecipientEmails={setRecipientEmails} resource={addresses}
-            plan={session.workspace.plan} disabled={busy} onManage={owner ? () => setManagingAddresses(true) : undefined} />
-          <p className="product-field-hint">New forms store submissions for three years. You can change the storage period in form settings.</p>
+          <label>Form name<input required name="name" data-initial-focus maxLength={100} placeholder="Contact form" value={name} onChange={(event) => setName(event.target.value)} /></label>
+          {customized && <>
+            <label>Website URL (optional)
+              <input name="website" inputMode="url" autoComplete="url" maxLength={2000} placeholder="example.com" value={website} onChange={(event) => setWebsite(event.target.value)} />
+              <span className="product-field-hint">You can add this later in form settings. Use <code>localhost</code> for local testing.</span>
+            </label>
+            <FormRecipients recipientEmails={recipientEmails} setRecipientEmails={setRecipientEmails} resource={addresses}
+              plan={session.workspace.plan} disabled={working || workspaceChanged} onManage={owner ? () => setManagingAddresses(true) : undefined} />
+            <p className="product-field-hint">New forms store submissions for three years. You can change the storage period in form settings.</p>
+          </>}
           <div className="product-actions">
-            <ProductButton styleType="secondary" disabled={busy} onClick={dismiss}>Cancel</ProductButton>
-            <ProductButton type="submit" disabled={busy || !addresses.data || !name.trim() || !recipientEmails.length}>{busy ? 'Creating…' : 'Create form'}</ProductButton>
+            <ProductButton styleType="secondary" disabled={working} onClick={dismiss}>Cancel</ProductButton>
+            <ProductButton type="submit" disabled={!canCreate}>{busy ? 'Creating…' : 'Create form'}</ProductButton>
           </div>
         </form>
       </>}
-    </FormDialog>
+    </WorkspaceDialog>
     {managingAddresses && <LinkedEmailsDialog session={session} resource={addresses} onChange={updateAddresses} onClose={() => setManagingAddresses(false)} />}
   </>;
 }
 
-function ManageFormDialog({ form, operation, error, busy, onClose, onSubmit }) {
+function ManageFormDialog({ form, operation, error, busy, onClose, onSubmit, workspace, workspaceAction, restoreWorkspace }) {
   const deleting = operation === 'delete';
   const duplicating = operation === 'duplicate';
+  const [requestId] = useState(() => duplicating ? crypto.randomUUID() : undefined);
   const [name, setName] = useState(duplicating ? `${form.name.slice(0, 93).toWellFormed()} (copy)` : form.name);
   const title = deleting ? 'Delete form' : duplicating ? 'Duplicate form' : 'Rename form';
   const description = deleting
@@ -143,19 +132,26 @@ function ManageFormDialog({ form, operation, error, busy, onClose, onSubmit }) {
     : duplicating
       ? `Give the copy of ${form.name} a name. It gets its own access key and a fresh inbox. Connect its integrations separately.`
       : `Update the name shown for ${form.name} in your workspace.`;
+  const workspaceChanged = error?.status === 412;
+  const working = busy || workspaceAction.busy;
   return (
-    <FormDialog title={title} description={description} busy={busy} onClose={onClose}>
+    <WorkspaceDialog title={title} description={description} size={deleting ? 'compact' : undefined} danger={deleting} busy={working} onClose={onClose}>
       {(dismiss) => <>
         <ProductNotice error={error} />
-        <form className="product-fields" onSubmit={(event) => { event.preventDefault(); if (!busy && (deleting || name.trim())) onSubmit(name.trim()); }}>
-          {!deleting && <label>Form name<input required name="name" autoFocus maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></label>}
+        <ProductNotice error={workspaceAction.error} />
+        {workspaceChanged && <ProductButton styleType="secondary" disabled={working} onClick={() => restoreWorkspace()}>Restore {workspace.name}</ProductButton>}
+        <form className="product-fields" onSubmit={(event) => {
+          event.preventDefault();
+          if (!working && !workspaceChanged && (deleting || name.trim())) onSubmit(name.trim(), requestId);
+        }}>
+          {!deleting && <label>Form name<input required name="name" data-initial-focus maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></label>}
           <div className="product-actions">
-            <ProductButton styleType="secondary" disabled={busy} onClick={dismiss} autoFocus={deleting}>Cancel</ProductButton>
-            <ProductButton styleType={deleting ? 'danger' : 'primary'} type="submit" disabled={busy || (!deleting && !name.trim())}>{busy ? 'Saving…' : title}</ProductButton>
+            <ProductButton styleType="secondary" disabled={working} onClick={dismiss} data-initial-focus={deleting || undefined}>Cancel</ProductButton>
+            <ProductButton styleType={deleting ? 'danger' : 'primary'} type="submit" disabled={working || workspaceChanged || (!deleting && !name.trim())}>{busy ? 'Saving…' : title}</ProductButton>
           </div>
         </form>
       </>}
-    </FormDialog>
+    </WorkspaceDialog>
   );
 }
 
@@ -254,39 +250,61 @@ function FormActions({ form, open, busy, setOpen, previous, next, onAction, onMo
   );
 }
 
-export default function FormsLibrary({ session, onChanged }) {
+export default function FormsLibrary({ session, onSession, onChanged, formsResource: resource }) {
   const dateOnly = useProductDate(dateOnlyOptions);
   const canManage = session.workspace.canManageForms;
   const canDelete = session.workspace.role === 'owner';
   const navigate = useNavigate();
+  const { state: locationState } = useLocation();
   const [params, setParams] = useSearchParams();
-  const resource = useProductResource('/forms');
+  const workspace = session.workspace;
+  const workspaceQuery = new URLSearchParams({ workspace: workspace.id }).toString();
   const action = useProductAction();
+  const workspaceAction = useProductAction();
   const [formsOverride, setForms] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [menuId, setMenuId] = useState(null);
   const [message, setMessage] = useState('');
+  const [copiedForm, setCopiedForm] = useState(null);
   const creating = canManage && params.get('new') === 'true';
   const forms = formsOverride ?? resource.data?.forms ?? [];
   const order = useFormReorder(forms, action.busy, () => setMenuId(null), reorder);
 
   function createDialog(open) {
+    workspaceAction.clearError();
+    if (!open && (locationState?.openedCreateForm || locationState?.openedFromFormsLibrary)) {
+      navigate(-1);
+      return;
+    }
     const next = new URLSearchParams(params);
     if (open) {
       next.set('new', 'true');
     } else {
       for (const key of ['new', 'template', 'type']) next.delete(key);
     }
-    setParams(next, { replace: !open, preventScrollReset: true });
+    setParams(next, { replace: !open, preventScrollReset: true, state: open ? { openedCreateForm: true } : null });
   }
 
   function closeDialog() {
     setDialog(null);
     action.clearError();
+    workspaceAction.clearError();
   }
 
-  function mutate(form, operation, name) {
+  function restoreWorkspace(onRestored) {
+    void workspaceAction.run(async () => {
+      const next = await productApi('/workspace/switch', { method: 'POST', body: { id: workspace.id } });
+      onSession(next);
+      setForms(null);
+      resource.reload();
+      action.clearError();
+      onRestored?.();
+    });
+  }
+
+  function mutate(form, operation, name, requestId) {
     setMessage('');
+    setCopiedForm(null);
     void action.run(async () => {
       const path = `/forms/${form.id}`;
       if (operation === 'delete') {
@@ -294,8 +312,14 @@ export default function FormsLibrary({ session, onChanged }) {
         setForms((current) => (current ?? forms).filter((entry) => entry.id !== form.id));
         setMessage(`Deleted ${form.name}.`);
       } else if (operation === 'duplicate') {
-        const result = await productApi(`${path}/duplicate`, { method: 'POST', body: { name } });
-        setForms((current) => [result.form, ...(current ?? forms)]);
+        const result = await productApi(`${path}/duplicate`, { method: 'POST', body: { name, workspace: workspace.id, requestId } });
+        setForms(current => {
+          const listed = current ?? forms;
+          return listed.some(entry => entry.id === result.form.id)
+            ? listed.map(entry => entry.id === result.form.id ? result.form : entry)
+            : [result.form, ...listed];
+        });
+        setCopiedForm(result.form.id);
         setMessage(`Created ${result.form.name}.`);
       } else {
         const body = operation === 'rename' ? { name } : { starred: !form.starred };
@@ -319,6 +343,7 @@ export default function FormsLibrary({ session, onChanged }) {
     setMenuId(null);
     if (!formId || formId === relativeTo || action.busy) return;
     setMessage('');
+    setCopiedForm(null);
     void action.run(async () => {
       const { forms: refreshed } = await productApi(`/forms/${formId}/reorder`, { method: 'POST', body: { relativeTo, placement } });
       setForms(refreshed);
@@ -338,9 +363,16 @@ export default function FormsLibrary({ session, onChanged }) {
     <>
       <ProductSectionHeader title="Forms" action={add}>Manage your form endpoints, inboxes, and settings.</ProductSectionHeader>
       {params.get('google-sheets') === 'restart' && <p className="product-inline-note" role="status">Google Sheets setup ended. Open the form you wanted to connect and restart setup in Integrations.</p>}
-      <ProductNotice error={dialog ? null : action.error}>{message}</ProductNotice>
+      <ProductNotice error={dialog ? null : action.error}>
+        {message && <>{message}{copiedForm && <> <Link className="product-breadcrumb" to={`/app/forms/${copiedForm}/setup?${workspaceQuery}`}>Open copy setup</Link></>}</>}
+      </ProductNotice>
       {resource.loading && <ProductLoading label="Loading your forms…" />}
-      {resource.error && <section className="product-panel"><ProductNotice error={resource.error} /><ProductButton styleType="secondary" onClick={resource.reload}>Try again</ProductButton></section>}
+      {resource.error && <section className="product-panel">
+        <ProductNotice error={workspaceAction.error || resource.error} />
+        {resource.error.status === 409
+          ? <ProductButton styleType="secondary" disabled={workspaceAction.busy} onClick={() => restoreWorkspace()}>Restore {workspace.name}</ProductButton>
+          : <ProductButton styleType="secondary" onClick={resource.reload}>Try again</ProductButton>}
+      </section>}
       {resource.data && (forms.length ? (
         <section className="product-panel product-library-panel" aria-labelledby="product-library-heading">
           <div className="product-library-heading"><h2 id="product-library-heading">All forms</h2><span className="product-pill">{forms.length.toLocaleString()}</span></div>
@@ -399,12 +431,14 @@ export default function FormsLibrary({ session, onChanged }) {
         </section>
       ))}
       {creating && <CreateFormDialog key={params.toString()} session={session} params={params} onClose={() => createDialog(false)}
+        workspaceAction={workspaceAction} restoreWorkspace={restoreWorkspace}
         onCreated={(form) => {
           onChanged();
-          navigate(`/app/forms/${form.id}/setup`, { replace: true });
+          navigate(`/app/forms/${form.id}/setup?${workspaceQuery}`, { replace: true });
         }} />}
       {dialog && <ManageFormDialog key={`${dialog.form.id}-${dialog.operation}`} {...dialog} busy={action.busy} error={action.error} onClose={closeDialog}
-        onSubmit={(name) => mutate(dialog.form, dialog.operation, name)} />}
+        workspace={workspace} workspaceAction={workspaceAction} restoreWorkspace={restoreWorkspace}
+        onSubmit={(name, requestId) => mutate(dialog.form, dialog.operation, name, requestId)} />}
     </>
   );
 }

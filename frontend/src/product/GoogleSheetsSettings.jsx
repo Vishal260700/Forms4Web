@@ -1,3 +1,4 @@
+import { Unplug } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { productApi, useProductAction } from './api';
 import { ProductButton, ProductConfirm, ProductLoading, ProductNotice, useProductDate } from './components';
@@ -64,7 +65,9 @@ export default function GoogleSheetsSettings({ form, canConnect, onChanged, reso
             {needsReconnect && data.available && <ProductButton onClick={() => authorize()} disabled={busy}>Reconnect Google Sheets</ProductButton>}
             {data.available && data.pickerAvailable && !data.selectionPending && <ProductButton styleType="secondary" onClick={() => authorize('existing')} disabled={busy}>Change spreadsheet</ProductButton>}
             {data.available && data.selectionPending && <ProductButton styleType="secondary" onClick={resumeSelection} disabled={busy}>Resume spreadsheet selection</ProductButton>}
-            <ProductConfirm title="Disconnect Google Sheets?" description="Disconnecting stops delivery of future submissions to this spreadsheet." confirmText="Disconnect" onConfirm={disconnect} error={actionError} busy={busy} />
+            {!paid && data.configured && <UpgradeFeatureButton feature="google-sheets">Resume sheet delivery</UpgradeFeatureButton>}
+            <ProductConfirm title="Disconnect Google Sheets?" description="Disconnecting stops delivery of future submissions to this spreadsheet."
+              confirmText="Disconnect" triggerIcon={Unplug} triggerLabel="Disconnect Google Sheets" onConfirm={disconnect} error={actionError} busy={busy} />
           </div>
         </> : <>
           <p>Copy each new response to a tab in Google Sheets, with a column for each form field.</p>
