@@ -55,7 +55,7 @@ const gettingStarted = [
     section('Set only the form action', 'If your site builder only accepts a form action, choose Form action URL in Form setup. Copy the per-form URL into your builder’s action setting and use the POST method. The URL includes your public access key, so you can skip the hidden access_key field. The installation examples update to use that URL.'),
     section('Send a test', 'Submit a sample from the published page. Open Inbox for that form, check the fields and the delivery state, and verify you can respond to the address shown. Tests that reach the inbox count toward the workspace’s monthly allowance.'),
     section('Choose the production domains', 'Once the form works, open Settings and add the hostnames allowed to submit. Include the published domain and any preview domains you regularly test from. Retest once the list is in place.', links(['Form customization', '/docs/customizations'], ['Troubleshooting', '/docs/troubleshooting'])),
-    section('Pause or remove a form', 'In Settings, open Advanced options, turn on Disable form submissions, and save. Pausing rejects new submissions and keeps the existing inbox and settings. To permanently remove the form, a workspace owner can open Danger zone and confirm with the current form name.'),
+    section('Pause or remove a form', 'Turn off the switch beside the form name to pause new submissions. The existing inbox and settings stay available. To permanently remove a form, a workspace owner can choose Delete from the form’s action menu in the Forms library and type the current form name to confirm.'),
   ]),
   doc('customizations', 'Customize a form', 'Choose fields, delivery settings, and what visitors see after submitting.', [
     section('Fields and validation', 'Give each control a descriptive label and a stable name such as project_type or order_reference. Browser validation can catch empty required fields and malformed email addresses before a request. Keep any privacy notice and choice about optional fields in your own form.'),
@@ -175,10 +175,10 @@ const gettingStarted = [
       'Forms4Web retries explicit rate limits for submission delivery. If a request times out or returns an ambiguous error, check the Notion database for the submission ID before manually creating a replacement page.',
     ], links(['Notion setup guide', '/integrations/notion'])),
     section('Connect Airtable', [
-      'Create a single line text field for the submission ID and a plain long text field for the response JSON. Give an Airtable personal access token access to the base with the schema.bases:read and data.records:write scopes.',
-      'In the form’s Integrations tab, choose Airtable. Enter the token, base ID, table ID, and the names or IDs of the required columns. Optionally map form fields to additional text columns. Use Send test to check write access and see a sample record.',
+      'For a form with an existing Airtable connection, open Integrations and choose Manage existing destinations. Use Send test to check write access and see a sample record.',
+      'When editing the destination, use a single line text field for the submission ID and a plain long text field for the response JSON. Give the Airtable personal access token access to the base with the schema.bases:read and data.records:write scopes.',
       'Forms4Web uses the submission ID to update the same record on retry. A response that exceeds Airtable’s 100,000-character text limit stays in the inbox and shows a failed delivery. File attachments stay in Forms4Web. Edit the destination to rotate the token or pause delivery without disconnecting it.',
-    ], links(['Airtable setup guide', '/integrations/airtable'])),
+    ], links(['Airtable connection guide', '/integrations/airtable'])),
     section('Build a workflow', 'For other services, point the JSON webhook at a workflow engine or server you control. Map only the fields the destination needs and store its credentials in the workflow.', links(['Browse integrations', '/integrations'])),
   ]),
 ];
@@ -292,15 +292,15 @@ const { submissions, total } = await response.json();`)),
     section('Search a submission folder', [
       'Choose a column heading to sort the current page. Choose it again to reverse the order. Use Clear page sort to return to the folder’s date order.',
       'Resize a column by dragging its right edge or focusing the resize handle and using the Left and Right Arrow keys. Use Columns → Reset columns to restore the default layout.',
-      'Choose Find in table or press Cmd+F or Ctrl+F while the table has focus to highlight matching cells on the current page. Use Enter to move forward, Shift+Enter to move back, and Escape to close find.',
-      'Use Search submissions to find matching field values across every page of the selected Inbox or Spam folder. Choose a field under Search in to limit results to that field. From a signed-in session, send POST /api/forms/{formId}/submissions/search with q and optional field, folder, sort, days, delivery, limit, and offset in the JSON body. Pass the exact field name when specifying field. Search ignores letter case, applies the folder’s history window, and returns a total for the matching submissions.',
+      'Choose Find on this page from Filters, or press Cmd+F or Ctrl+F while the table has focus to highlight matching cells on the current page. Use Enter to move forward, Shift+Enter to move back, and Escape to close find.',
+      'Type in the search box to find matching field values across every page of the selected Inbox or Spam folder. Open Filters and choose a field under Search in to limit results to that field. From a signed-in session, send POST /api/forms/{formId}/submissions/search with q and optional field, folder, sort, days, delivery, limit, and offset in the JSON body. Pass the exact field name when specifying field. Search ignores letter case, applies the folder’s history window, and returns a total for the matching submissions.',
     ]),
     section('Read one entry or download an attachment', 'With a signed-in session, GET /api/forms/{formId}/submissions/{submissionId} returns an entry within its folder’s history window. Attachment entries give a file ID, name, content type, and size. Download a file at /api/forms/{formId}/submissions/{submissionId}/attachments/{fileId} using the same session.'),
     section('Spot new spam', 'The Spam badge counts entries still available in the folder. A dot marks activity since you last opened Spam. Opening the folder clears the dot for your account and keeps the total visible.'),
     section('Manage selected submissions', 'Use the checkboxes to select submissions on the current page. With form editing access, choose Move to Spam, Restore to Inbox, or Delete selected. Permanent deletion also removes the selected submissions’ attachments. If any selected submission is no longer available in the folder, refresh the page and select again.'),
     section('CSV export', [
-      'Choose Export selected to download the checked rows in table order. Select Export in Inbox or Spam to pick columns. Use table columns copies the visible columns and their order. When a search, filter, or oldest-first order is active, choose Matching submissions to export across all pages in that date order, or choose the full folder.',
-      'Download full CSV includes the entire available folder with identifiers, timestamps, delivery states, and the original fields as JSON. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.',
+      'Select Export in Inbox or Spam, then Export CSV to download the full folder. With an active search or filter, choose Matching submissions to export those results across all pages. Choose Export selected to start with the checked rows in table order.',
+      'All columns includes identifiers, timestamps, delivery states, and the original fields as JSON. Switch to Choose columns to select fields or use the table’s visible columns and their order. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.',
     ], links(['Open the workspace', '/app'])),
   ]),
   doc('troubleshooting', 'Troubleshoot a form', 'Find common failures by checking the request, inbox, and delivery status.', [

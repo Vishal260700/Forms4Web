@@ -298,9 +298,9 @@ export const integrations = [
     text("Connect and test", "In Forms4Web, open the paid form’s Integrations tab and choose Notion. Enter the internal connection token and data source ID. Use Send test to create a sample page and check that it appears in the database."),
     text("Find your submissions", "Each new response creates a page. Form fields, the timestamp, and the submission ID appear in the page body. Open the Forms4Web inbox for the full response and any attached files."),
   ], { sources: ["https://developers.notion.com/guides/connections-and-tokens/internal-connections", "https://developers.notion.com/reference/retrieve-a-data-source"], icon: "notion" }),
-  item("airtable", "Airtable", "Save new form submissions as records in an Airtable table.", "Form integration", [
-    text("Prepare the table", "Create a single line text column for the submission ID and a plain long text column for the response JSON. Create a personal access token with schema.bases:read and data.records:write scopes and grant it access to this base."),
-    text("Connect and map fields", "Open Airtable in the form’s Integrations tab. Enter the token, base ID, table ID, and the existing column names or field IDs. Add mappings to copy form fields such as name and email into their own text columns."),
+  item("airtable", "Airtable", "Manage an existing connection that saves submissions as records in Airtable.", "Existing connection", [
+    text("Open a saved destination", "For a form already connected to Airtable, open Integrations and choose Manage existing destinations. You can pause delivery, edit the connection, or disconnect it."),
+    text("Update credentials and fields", "Use a personal access token with schema.bases:read and data.records:write scopes for this base. The table needs a single line text column for the submission ID and a plain long text column for the response JSON. Add mappings to copy form fields into their own text columns."),
     text("Verify the connection", "Send a test from the destination and confirm that Airtable contains the sample record. Forms4Web uses the submission ID to find the same record on retry. Attachments stay available in the form inbox."),
   ], { sources: ["https://support.airtable.com/articles/4688931572-finding-airtable-ids", "https://airtable.com/developers/web/api/update-multiple-records"], icon: "airtable" }),
 ];

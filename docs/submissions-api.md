@@ -24,9 +24,9 @@ Choose forms:read to discover form IDs and submissions:read to retrieve records.
 
 Send the read token as a Bearer credential with requests from your server. Form responses include metadata and omit the form access key, recipient address, and private settings.
 
-Use either `/api/v1` or `/v1` as the base path. Both paths share API keys and form permissions. Failures under `/v1` return an `error` object with `code` and `message` fields, such as `unauthorized` or `rate_limit_exceeded`.
+Use either /api/v1 or /v1 as the base path. Both paths share API keys and form permissions. Failures under /v1 return an error object with code and message fields.
 
-Reads under `/v1` allow 1,000 requests per key each UTC hour. Authenticated reads and writes at that path share a service-wide limit of 20 requests per second, with bursts of up to 50. Requests under `/api/v1` allow 120 per key each minute. Writes on both paths also use the form's submission limits. If a response includes `Retry-After`, wait for that many seconds before retrying.
+Reads under /v1 allow 1,000 requests per key each UTC hour. Authenticated reads and writes at that path share a service-wide limit of 20 requests per second, with bursts of up to 50. Requests under /api/v1 allow 120 per key each minute. Writes on both paths also use the form’s submission limits. If a response includes Retry-After, wait for that many seconds before retrying.
 
 ```bash
 curl 'https://api.bitebrake.com/api/v1/submissions?form_id=YOUR_FORM_ID&limit=25' \
@@ -107,24 +107,26 @@ Choose a column heading to sort the current page. Choose it again to reverse the
 
 Resize a column by dragging its right edge or focusing the resize handle and using the Left and Right Arrow keys. Use Columns → Reset columns to restore the default layout.
 
-Choose Find in table or press Cmd+F or Ctrl+F while the table has focus to highlight matching cells on the current page. Use Enter to move forward, Shift+Enter to move back, and Escape to close find.
+Choose Find on this page from Filters, or press Cmd+F or Ctrl+F while the table has focus to highlight matching cells on the current page. Use Enter to move forward, Shift+Enter to move back, and Escape to close find.
 
-Use Search submissions to find matching field values across every page of the selected Inbox or Spam folder. Choose a field under Search in to limit results to that field. From a signed-in session, send POST /api/forms/{formId}/submissions/search with q and optional field, folder, sort, days, delivery, limit, and offset in the JSON body. Pass the exact field name when specifying field. Search ignores letter case, applies the folder’s history window, and returns a total for the matching submissions.
+Type in the search box to find matching field values across every page of the selected Inbox or Spam folder. Open Filters and choose a field under Search in to limit results to that field. From a signed-in session, send POST /api/forms/{formId}/submissions/search with q and optional field, folder, sort, days, delivery, limit, and offset in the JSON body. Pass the exact field name when specifying field. Search ignores letter case, applies the folder’s history window, and returns a total for the matching submissions.
 
 ## Read one entry or download an attachment {#read-one-entry-or-download-an-attachment}
 
 With a signed-in session, GET /api/forms/{formId}/submissions/{submissionId} returns an entry within its folder’s history window. Attachment entries give a file ID, name, content type, and size. Download a file at /api/forms/{formId}/submissions/{submissionId}/attachments/{fileId} using the same session.
 
-## Spot new spam
+## Spot new spam {#spot-new-spam}
 
 The Spam badge counts entries still available in the folder. A dot marks activity since you last opened Spam. Opening the folder clears the dot for your account and keeps the total visible.
 
-## Manage selected submissions
+## Manage selected submissions {#manage-selected-submissions}
 
 Use the checkboxes to select submissions on the current page. With form editing access, choose Move to Spam, Restore to Inbox, or Delete selected. Permanent deletion also removes the selected submissions’ attachments. If any selected submission is no longer available in the folder, refresh the page and select again.
 
 ## CSV export {#csv-export}
 
-Choose Export selected to download the checked rows in table order. Select Export to choose columns for all matching rows or the entire visible history of the folder. Use table columns copies the table’s visible columns and their order. Download full CSV includes identifiers, timestamps, delivery states, and the original fields as JSON. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.
+Select Export in Inbox or Spam, then Export CSV to download the full folder. With an active search or filter, choose Matching submissions to export those results across all pages. Choose Export selected to start with the checked rows in table order.
+
+All columns includes identifiers, timestamps, delivery states, and the original fields as JSON. Switch to Choose columns to select fields or use the table’s visible columns and their order. For a full export through a signed-in session, open /api/forms/{formId}/submissions.csv and use folder=spam for the spam folder.
 
 * [Open the workspace](<https://app.bitebrake.com/app>)

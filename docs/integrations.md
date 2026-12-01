@@ -82,13 +82,13 @@ Forms4Web retries explicit rate limits for submission delivery. If a request tim
 
 ## Connect Airtable {#connect-airtable}
 
-Create a single line text field for the submission ID and a plain long text field for the response JSON. Give an Airtable personal access token access to the base with the schema.bases:read and data.records:write scopes.
+For a form with an existing Airtable connection, open Integrations and choose Manage existing destinations. Use Send test to check write access and see a sample record.
 
-In the form’s Integrations tab, choose Airtable. Enter the token, base ID, table ID, and the names or IDs of the required columns. Optionally map form fields to additional text columns. Use Send test to check write access and see a sample record.
+When editing the destination, use a single line text field for the submission ID and a plain long text field for the response JSON. Give the Airtable personal access token access to the base with the schema.bases:read and data.records:write scopes.
 
 Forms4Web uses the submission ID to update the same record on retry. A response that exceeds Airtable’s 100,000-character text limit stays in the inbox and shows a failed delivery. File attachments stay in Forms4Web. Edit the destination to rotate the token or pause delivery without disconnecting it.
 
-* [Airtable setup guide](<https://bitebrake.com/integrations/airtable>)
+* [Airtable connection guide](<https://bitebrake.com/integrations/airtable>)
 
 ## Build a workflow {#build-a-workflow}
 

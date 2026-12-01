@@ -6,7 +6,7 @@ description: "Create an endpoint, install your form, and check its first submiss
 
 ## Create a form {#create-a-form}
 
-Sign in to Forms4Web and choose New form. Enter a name and the website where you’ll use it, then choose verified recipients. Use `localhost` for local testing. Copy the public access key from Setup after creating the form.
+Sign in to Forms4Web and choose New form. Enter a name and the website where you’ll use it, then choose verified recipients. Use localhost for local testing. Copy the public access key from Setup after creating the form.
 
 * [Open form setup](<https://app.bitebrake.com/app/new>)
 
@@ -41,6 +41,6 @@ Once the form works, open Settings and add the hostnames allowed to submit. Incl
 * [Form customization](customizations.md)
 * [Troubleshooting](troubleshooting.md)
 
-## Pause or remove a form
+## Pause or remove a form {#pause-or-remove-a-form}
 
-In Settings, open Advanced options, turn on Disable form submissions, and save. Pausing rejects new submissions and keeps the existing inbox and settings. To permanently remove the form, a workspace owner can open Danger zone and confirm with the current form name.
+Turn off the switch beside the form name to pause new submissions. The existing inbox and settings stay available. To permanently remove a form, a workspace owner can choose Delete from the form’s action menu in the Forms library and type the current form name to confirm.
